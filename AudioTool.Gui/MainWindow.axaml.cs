@@ -1,7 +1,6 @@
 using Level5.AudioTool.Core.Cri;
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -14,28 +13,38 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using AudioTool.Core.Playback;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Automation;
 using Avalonia.Controls.Primitives;
+using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 namespace Level5.AudioTool.Gui;
 
 public sealed partial class MainWindow : Window
 {
     private static string ExportProvenance => $"LAT_v{typeof(MainWindow).Assembly.GetName().Version!.ToString(3)}";
-    private readonly ObservableCollection<AwbEntryViewModel> _awbEntries = new();
-    private readonly ObservableCollection<ReplacementQueueItem> _replacementQueue = new();
+    private readonly List<AwbEntryViewModel> _awbEntries = [];
+    private readonly List<ReplacementQueueItem> _replacementQueue = [];
     private readonly string _audioRoot;
     private readonly string _dataRoot;
     private readonly string _preferencesPath;
     private bool _uiReady;
     private bool _loadingPreferences;
     private bool _updatingLoopControls;
-    private int? _editingReplacementEntry;
+    private int? _restoredEntryNumber;
+    private int? _previewEntryId;
+    private long _playbackRequest;
+    private readonly string _playbackSession = $"playback-{Guid.NewGuid():N}";
+    private ReplacementQueueItem? _loopEditorItem;
+    private bool _publishing;
     private string _lastSourceDirectory = "";
     private string _lastEntryExportDirectory = "";
     private int _wavSamples;
@@ -53,12 +62,23 @@ public sealed partial class MainWindow : Window
     private int _playbackEndSample;
     private int _playbackDurationSamples;
     private bool _playbackLoops;
+    private int _selectorModeIndex;
+    private bool _useTimeUnits;
+    private bool _showAudioMetadata = true;
+    private bool[] _entryColumns = [true, true, false, true, true];
+    private readonly StringBuilder _log = new();
+    private bool _keepHca;
+    private bool _keepReports;
+    private bool _useModSuffix;
     private string _acbPath = "";
     private string _awbPath = "";
+    private string _sourceAcbPath = "";
+    private string _sourceAwbPath = "";
+    private bool _bankLoaded;
     private TimelineDragMode _timelineDragMode = TimelineDragMode.None;
     private NewEntryRequest? _newEntryRequest;
     private RedirectEntryRequest? _redirectEntryRequest;
-    private CueAction? _pendingCueAction;
+    private readonly List<CueAction> _pendingCueActions = [];
 
     public MainWindow()
     {
@@ -69,22 +89,19 @@ public sealed partial class MainWindow : Window
         _audioRoot = ResolveAudioRoot();
         _dataRoot = ResolveDataRoot();
         _preferencesPath = Path.Combine(_dataRoot, "config", "user_preferences.json");
-        AwbEntriesGrid.ItemsSource = _awbEntries;
-        ReplacementQueueGrid.ItemsSource = _replacementQueue;
         OutputDirectoryTextBox.Text = Path.Combine(_dataRoot, "work");
-        KeepHcaCheckBox.IsCheckedChanged += OnPreferenceChanged;
-        KeepReportsCheckBox.IsCheckedChanged += OnPreferenceChanged;
-        UseModSuffixCheckBox.IsCheckedChanged += OnPreferenceChanged;
+        AddHandler(KeyDownEvent, OnWindowShortcut, RoutingStrategies.Tunnel);
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
         AddHandler(DragDrop.DropEvent, OnDrop);
         LoadPreferences();
+        UiPalette.Apply(Color.Parse(_paletteColor));
+        AttachEntryDragging();
         RestoreColumnWidths();
         AttachColumnPreferenceHandlers();
         SetLoopEnabled(false);
         _uiReady = true;
         ApplyLocalization();
         UpdateLoopVisuals();
-        UpdateSelectedEntryDetails(AwbEntriesGrid.SelectedItem as AwbEntryViewModel);
         UpdateCommandPreview();
         AppendLog(UiText.Current.AudioRoot(_audioRoot));
         AppendLog(UiText.Current.DataRoot(_dataRoot));
@@ -96,67 +113,173 @@ public sealed partial class MainWindow : Window
     private void ApplyLocalization()
     {
         var strings = UiText.Current;
-        FilesHeaderTextBlock.Text = strings.Files;
-        BrowseBankButton.Content = strings.Browse;
-        PreviewEntryButton.Content = strings.PlayEntry;
-        AddEntryButton.Content = strings.AddEntry;
-        SubstituteButton.Content = strings.Replace;
-        RenameEntryButton.Content = strings.Rename;
-        DeleteEntryButton.Content = strings.Delete;
-        ExportEntriesButton.Content = strings.ExportEntries;
+        AddEntryMenuItem.Header = strings.AddEntry;
+        SubstituteMenuItem.Header = strings.Replace;
+        RenameEntryMenuItem.Header = strings.Rename;
+        DeleteEntryMenuItem.Header = strings.Delete;
         ContextSubstituteItem.Header = strings.Replace;
         ContextRenameItem.Header = strings.Rename;
         ContextDeleteItem.Header = strings.Delete;
-        ContextExportEntriesItem.Header = strings.ExportEntries;
-        RemoveReplacementButton.Content = strings.Remove;
-        ClearReplacementsButton.Content = strings.Clear;
+        RemoveReplacementMenuItem.Header = Local("Remove selected change", "Quitar cambio seleccionado");
+        ClearReplacementsMenuItem.Header = Local("Discard all pending changes…", "Descartar todos los cambios…");
         UseWavLoopButton.Content = strings.UseSmpl;
         PreviewLoopButton.Content = strings.PreviewLoop;
-        KeepHcaCheckBox.Content = strings.KeepHca;
-        KeepReportsCheckBox.Content = strings.KeepReports;
-        UseModSuffixCheckBox.Content = strings.UseModSuffix;
-        ExportOptionsHeaderTextBlock.Text = strings.ExportOptions;
-        ExecuteButton.Content = strings.Export;
-        OperationHeaderTextBlock.Text = strings.Operation;
-        ReplacementQueueGrid.Columns[0].Header = strings.Mode;
-        ReplacementQueueGrid.Columns[1].Header = strings.Entry;
-        ReplacementQueueGrid.Columns[2].Header = strings.Audio;
-        AwbEntriesGrid.Columns[0].Header = strings.Index;
-        AwbEntriesGrid.Columns[1].Header = strings.Id;
-        AwbEntriesGrid.Columns[2].Header = strings.Type;
-        AwbEntriesGrid.Columns[3].Header = strings.Size;
-        AwbEntriesGrid.Columns[4].Header = strings.PrimaryCue;
-        AwbEntriesGrid.Columns[5].Header = strings.CueRefs;
+        FileMenu.Header = strings.FileMenu;
+        EditMenu.Header = strings.EditMenu;
+        OpenBankMenuItem.Header = strings.Open;
+        SettingsMenuItem.Header = strings.Settings;
+        SettingsMenuItem.InputGesture = new KeyGesture(Key.OemComma,
+            OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
+        SaveBankMenuItem.Header = Local("Save bank…", "Guardar banco…");
+        ExportEntriesMenuItem.Header = ContextExportEntriesItem.Header =
+            Local("Export selection as WAV…", "Exportar selección como WAV…");
+        EntrySearchBox.Watermark = Local("Search", "Buscar");
+        AutomationProperties.SetName(EntrySearchBox, (string)EntrySearchBox.Watermark);
+        AutomationProperties.SetName(PlaybackButton, Local("Play or stop audio", "Reproducir o detener audio"));
+        OpenBankButton.Content = Local("Open ACB/AWB…", "Abrir ACB/AWB…");
+        RemoveChangeButton.Content = Local("Remove", "Quitar");
+        AutomationProperties.SetName(RemoveChangeButton, Local("Remove selected change", "Quitar cambio seleccionado"));
+        OriginalButton.Content = Local("Original", "Original");
+        ReplacementButton.Content = Local("Replacement", "Sustitución");
+        OpenExportFolderButton.Content = Local("Open folder", "Abrir carpeta");
+        LoopStartLabel.Text = Local("Start", "Inicio");
+        LoopEndLabel.Text = Local("End", "Fin");
+        UpdateSourceLabel();
+        ReplacementQueueGrid.Columns[0].Header = Local("Action", "Acción");
+        ReplacementQueueGrid.Columns[1].Header = Local("Entry", "Entrada");
+        AutomationProperties.SetName(LoopTimeline, Local("Audio waveform", "Forma de onda"));
+        ReplacementQueueGrid.Columns[2].Header = Local("File", "Archivo");
+        var identifierColumn = (DataGridTextColumn)AwbEntriesGrid.Columns[0];
+        identifierColumn.Header = _selectorModeIndex == 0 ? strings.Id : strings.Index;
+        identifierColumn.SortMemberPath = _selectorModeIndex == 0 ? nameof(AwbEntryViewModel.Id) : nameof(AwbEntryViewModel.Index);
+        identifierColumn.Binding = new Binding(_selectorModeIndex == 0 ? nameof(AwbEntryViewModel.Id) : nameof(AwbEntryViewModel.Index));
+        AwbEntriesGrid.Columns[1].Header = strings.PrimaryCue;
+        AwbEntriesGrid.Columns[2].Header = Local("Duration", "Duración");
+        AwbEntriesGrid.Columns[3].Header = Local("Format", "Formato");
+        AwbEntriesGrid.Columns[4].Header = strings.Size;
+        for (var index = 0; index < _entryColumns.Length; index++)
+            AwbEntriesGrid.Columns[index].IsVisible = _entryColumns[index];
+        var modifier = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
+        OpenBankMenuItem.InputGesture = new KeyGesture(Key.O, modifier);
+        SaveBankMenuItem.InputGesture = new KeyGesture(Key.S, modifier);
 
-        if (SelectorModeComboBox.Items[1] is ComboBoxItem indexItem)
+        var loopMode = Math.Max(0, LoopModeComboBox.SelectedIndex);
+        _updatingLoopControls = true;
+        LoopModeComboBox.ItemsSource = new[] { strings.AutoWavSmpl, strings.Manual, strings.NoLoop };
+        LoopModeComboBox.SelectedIndex = loopMode;
+        _updatingLoopControls = false;
+    }
+
+    private async void OnSettingsClick(object? sender, RoutedEventArgs e)
+    {
+        await ShowSettingsAsync();
+    }
+
+    private void OnWindowShortcut(object? sender, KeyEventArgs e)
+    {
+        if (_busy || _publishing)
+            return;
+        var modifier = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
+        if (e.KeyModifiers == modifier)
         {
-            indexItem.Content = strings.Index;
+            switch (e.Key)
+            {
+                case Key.OemComma: OnSettingsClick(sender, e); break;
+                case Key.O: OnBrowseBankClick(sender, e); break;
+                case Key.S when SaveBankMenuItem.IsEnabled:
+                    if (e.Source == LoopStartTime || e.Source == LoopEndTime) CommitLoopTime((TextBox)e.Source);
+                    OnExecuteClick(sender, e);
+                    break;
+                case Key.F: EntrySearchBox.Focus(); EntrySearchBox.SelectAll(); break;
+                default: return;
+            }
+            e.Handled = true;
         }
-        if (LoopModeComboBox.Items[0] is ComboBoxItem autoItem)
+        else if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.None &&
+            (e.Source == AwbEntriesGrid || (e.Source as Visual)?.FindAncestorOfType<DataGrid>() == AwbEntriesGrid))
         {
-            autoItem.Content = strings.AutoWavSmpl;
-        }
-        if (LoopModeComboBox.Items[1] is ComboBoxItem manualItem)
-        {
-            manualItem.Content = strings.Manual;
-        }
-        if (LoopModeComboBox.Items[2] is ComboBoxItem noLoopItem)
-        {
-            noLoopItem.Content = strings.NoLoop;
+            e.Handled = true;
+            OnPlaybackToggleClick(sender, e);
         }
     }
 
-    private void OnLanguageChanged(object? sender, SelectionChangedEventArgs e)
+    private async Task ShowSettingsAsync()
     {
-        if (!_uiReady)
+        var strings = UiText.Current;
+        var identifier = new ComboBox
         {
+            ItemsSource = new[] { Local("AWB entry ID", "ID del banco AWB"), Local("Position in original bank", "Posición en el banco original") },
+            SelectedIndex = _selectorModeIndex,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var language = new ComboBox
+        {
+            ItemsSource = new[] { "English", "Español" },
+            SelectedIndex = UiText.LanguageCode == "es" ? 1 : 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var units = new ComboBox
+        {
+            ItemsSource = new[] { Local("Samples", "Muestras"),
+                Local("Minutes, seconds, milliseconds", "Minutos, segundos, milisegundos") },
+            SelectedIndex = _useTimeUnits ? 1 : 0, HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var showMetadata = new CheckBox { Content = Local("Show additional metadata", "Mostrar metadatos adicionales"), IsChecked = _showAudioMetadata };
+        var columns = new[] { strings.Id, strings.PrimaryCue, Local("Duration", "Duración"),
+            Local("Format", "Formato"), strings.Size }
+            .Select((label, index) => new CheckBox { Content = label, IsChecked = _entryColumns[index] }).ToArray();
+        var columnOptions = new WrapPanel { ItemSpacing = 10 };
+        foreach (var column in columns) columnOptions.Children.Add(column);
+        var log = new Button { Content = Local("View log", "Ver registro") };
+        var reset = new Button { Content = Local("Reset settings", "Restablecer ajustes") };
+        var color = new ColorPicker { Color = Color.Parse(_paletteColor), IsAlphaEnabled = false };
+        AutomationProperties.SetName(color, Local("Theme color", "Color del tema"));
+        var keepHca = new CheckBox { Content = strings.KeepHca, IsChecked = _keepHca };
+        var keepReports = new CheckBox { Content = strings.KeepReports, IsChecked = _keepReports };
+        var modSuffix = new CheckBox { Content = strings.UseModSuffix, IsChecked = _useModSuffix };
+        var content = new StackPanel { Spacing = 8, Children =
+        {
+            new TextBlock { Text = Local("Interface", "Interfaz"), FontWeight = Avalonia.Media.FontWeight.SemiBold },
+            new TextBlock { Text = Local("Number shown in the entry list", "Número que muestra la lista") }, identifier,
+            new TextBlock { Text = Local("Entry columns", "Columnas de entradas") }, columnOptions,
+            new TextBlock { Text = Local("Time units", "Unidades de medida") }, units, showMetadata,
+            new TextBlock { Text = strings.Language }, language,
+            new TextBlock { Text = Local("Theme color", "Color del tema") }, color,
+            new WrapPanel { ItemSpacing = 8, Children = { log, reset } },
+            new TextBlock { Text = strings.ExportOptions, FontWeight = Avalonia.Media.FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0) },
+            keepHca, keepReports, modSuffix
+        }};
+        var apply = new Button { Content = strings.Accept, IsDefault = true };
+        var dialog = CreateOptionsDialog(strings.Settings, content, apply, strings.Cancel);
+        foreach (var column in columns)
+            column.IsCheckedChanged += (_, _) => apply.IsEnabled = columns.Any(item => item.IsChecked == true);
+        apply.Click += (_, _) => dialog.Close(true);
+        var resetConfirmed = false;
+        reset.Click += (_, _) => { resetConfirmed = true; dialog.Close(true); };
+        log.Click += async (_, _) => await ShowLogAsync(dialog);
+        if (!await dialog.ShowDialog<bool>(this))
+            return;
+
+        if (resetConfirmed)
+        {
+            ResetDisplayPreferences();
             return;
         }
 
-        CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(LanguageComboBox.SelectedIndex == 1 ? "es" : "en");
+        var seed = color.Color;
+        _paletteColor = $"#{seed.R:X2}{seed.G:X2}{seed.B:X2}";
+        UiPalette.Apply(seed);
+        LoopTimeline.InvalidateVisual();
+        _selectorModeIndex = identifier.SelectedIndex;
+        _entryColumns = columns.Select(column => column.IsChecked == true).ToArray();
+        _useTimeUnits = units.SelectedIndex == 1;
+        _showAudioMetadata = showMetadata.IsChecked == true;
+        _keepHca = keepHca.IsChecked == true;
+        _keepReports = keepReports.IsChecked == true;
+        _useModSuffix = modSuffix.IsChecked == true;
+        UiText.LanguageCode = language.SelectedIndex == 1 ? "es" : "en";
         ApplyLocalization();
         UpdateLoopVisuals();
-        UpdateSelectedEntryDetails(AwbEntriesGrid.SelectedItem as AwbEntryViewModel);
         foreach (var item in _replacementQueue)
         {
             item.RefreshLanguage();
@@ -167,6 +290,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnBrowseBankClick(object? sender, RoutedEventArgs e)
     {
+        if (_busy || _publishing) return;
         var path = await PickFileAsync(UiText.Current.PickBankTitle, [new FilePickerFileType("CRI ACB/AWB") { Patterns = ["*.acb", "*.awb"] }]);
         if (!string.IsNullOrWhiteSpace(path))
         {
@@ -209,7 +333,7 @@ public sealed partial class MainWindow : Window
     private void ClearSessionTemporaryFiles()
     {
         var workRoot = Path.Combine(_dataRoot, "work");
-        var paths = new List<string> { Path.Combine(_dataRoot, ".cache", "previews") };
+        var paths = new List<string> { Path.Combine(_dataRoot, ".cache", "previews"), Path.Combine(workRoot, _playbackSession) };
         try
         {
             if (Directory.Exists(workRoot))
@@ -229,48 +353,21 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OnBrowseWavClick(object? sender, RoutedEventArgs e)
-    {
-        var path = await PickFileAsync(UiText.Current.PickAudioTitle, [new FilePickerFileType("Audio") { Patterns = ["*.wav", "*.flac", "*.ogg", "*.mp3", "*.m4a", "*.aac", "*.aiff", "*.aif"] }]);
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return;
-        }
-
-        WavPathTextBox.Text = path;
-        await LoadWavInfoAsync(path);
-        if (_wavSamples > 0)
-        {
-            SetPlayerSource(path);
-        }
-        SavePreferences();
-        UpdateCommandPreview();
-    }
-
-    private async void OnBrowseOutputClick(object? sender, RoutedEventArgs e)
-    {
-        var folder = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-        {
-            Title = UiText.Current.PickOutputFolderTitle,
-            AllowMultiple = false
-        });
-        var path = folder.Count > 0 ? folder[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            OutputDirectoryTextBox.Text = path;
-            SavePreferences();
-            UpdateCommandPreview();
-        }
-    }
-
     private async void OnExportEntriesClick(object? sender, RoutedEventArgs e)
     {
         var entries = AwbEntriesGrid.SelectedItems.OfType<AwbEntryViewModel>().OrderBy(entry => entry.Index).ToList();
         if (entries.Count == 0 || string.IsNullOrWhiteSpace(_awbPath) || !File.Exists(_awbPath))
         {
-            AppendLog(UiText.Current.SelectAwbBeforeExport);
+            ShowStatus(UiText.Current.SelectAwbBeforeExport);
             return;
         }
+
+        if (entries.Any(entry => _replacementQueue.Any(item => item.Entry == entry.Id)) &&
+            !await ConfirmActionAsync(Local("Export original audio", "Exportar audio original"),
+                Local("The selection includes pending replacements. Export the original audio from the bank?",
+                    "La selección incluye reemplazos pendientes. ¿Exportar el audio original del banco?"),
+                Local("Export originals", "Exportar originales")))
+            return;
 
         var outputDirectory = await PickEntryExportDirectoryAsync();
         if (string.IsNullOrWhiteSpace(outputDirectory))
@@ -281,10 +378,13 @@ public sealed partial class MainWindow : Window
         var decodedFiles = new List<(string Source, string Target)>();
         await RunBusyAsync(async () =>
         {
+            OpenExportFolderButton.IsVisible = false;
             Directory.CreateDirectory(outputDirectory);
             var previewDirectory = Path.Combine(_dataRoot, "work", "preview");
             foreach (var entry in entries)
             {
+                ShowStatus(Local($"Exporting WAV {decodedFiles.Count + 1} of {entries.Count}…",
+                    $"Exportando WAV {decodedFiles.Count + 1} de {entries.Count}…"));
                 var target = Path.Combine(outputDirectory, EntryWavFileName(entry));
                 var args = new List<string> { "preview-awb-entry", _awbPath, "--output", previewDirectory, "--id", entry.Id.ToString() };
                 if (!string.IsNullOrWhiteSpace(_acbPath) && File.Exists(_acbPath))
@@ -294,16 +394,18 @@ public sealed partial class MainWindow : Window
                 }
 
                 var result = await RunAudioCommandAsync(args);
-                AppendLog(result.CombinedOutput);
                 if (result.ExitCode != 0)
                 {
+                    AppendLog(result.CombinedOutput);
+                    ShowStatus(Local($"Could not export {entry.PrimaryCue}. See the log.",
+                        $"No se pudo exportar {entry.PrimaryCue}. Consulta el registro."));
                     return;
                 }
 
                 var preview = JsonSerializer.Deserialize<PreviewReport>(result.Stdout, JsonOptions());
                 if (string.IsNullOrWhiteSpace(preview?.Wav) || !File.Exists(preview.Wav))
                 {
-                    AppendLog(UiText.Current.PreviewFailed);
+                    ShowStatus(UiText.Current.PreviewFailed);
                     return;
                 }
 
@@ -321,6 +423,9 @@ public sealed partial class MainWindow : Window
                 File.Copy(source, target, overwrite: true);
                 AppendLog(UiText.Current.EntryWavExported(target));
             }
+            _lastExportFolder = outputDirectory;
+            OpenExportFolderButton.IsVisible = true;
+            ShowStatus(Local($"{decodedFiles.Count} WAV files exported", $"{decodedFiles.Count} archivos WAV exportados"));
         });
     }
 
@@ -334,7 +439,7 @@ public sealed partial class MainWindow : Window
     private async Task<string?> PickEntryExportDirectoryAsync()
     {
         var start = Directory.Exists(_lastEntryExportDirectory) ? _lastEntryExportDirectory : _lastSourceDirectory;
-        var directory = await PickDirectoryAsync(UiText.Current.PickEntryExportTitle, start);
+        var directory = await PickDirectoryAsync(UiText.Current.PickEntryExportTitle, start, StorageProvider);
         if (!string.IsNullOrWhiteSpace(directory))
         {
             _lastEntryExportDirectory = directory;
@@ -343,56 +448,43 @@ public sealed partial class MainWindow : Window
         return directory;
     }
 
-    private async Task InspectAwbAsync()
+    private async Task<AwbEntryViewModel[]?> ReadBankEntriesAsync(string acb, string awb)
     {
-        if (string.IsNullOrWhiteSpace(_awbPath))
-        {
-            AppendLog(UiText.Current.SelectAwbBeforeInspect);
-            return;
-        }
-
+        AwbEntryViewModel[]? entries = null;
         await RunBusyAsync(async () =>
         {
-            var inspectArgs = new List<string> { "inspect", _awbPath };
-            if (!string.IsNullOrWhiteSpace(_acbPath) && File.Exists(_acbPath))
-            {
-                inspectArgs.Add("--acb");
-                inspectArgs.Add(_acbPath);
-            }
-
-            var result = await RunAudioCommandAsync(inspectArgs);
+            ShowStatus(Local("Reading bank…", "Leyendo banco…"));
+            var result = await RunAudioCommandAsync(["inspect", awb, "--acb", acb, "--include-duration"]);
             if (result.ExitCode != 0)
             {
                 AppendLog(result.CombinedOutput);
+                ShowStatus(Local("Could not read the bank. See the log.", "No se pudo leer el banco. Consulta el registro."));
                 return;
             }
 
-            var metadata = JsonSerializer.Deserialize<AwbMetadata>(result.Stdout, JsonOptions());
-            _awbEntries.Clear();
-            UpdateSelectedEntryDetails(null);
-            foreach (var entry in metadata?.Entries ?? [])
-            {
-                _awbEntries.Add(new AwbEntryViewModel(entry.Index, entry.Id, entry.Extension ?? "", entry.Size, entry.Name ?? "", entry.CueNames ?? []));
-            }
-
-            AppendLog(UiText.Current.AwbInspected(_awbEntries.Count));
+            entries = ParseBankEntries(result.Stdout);
+            if (entries is null)
+                ShowStatus(Local("The selected file is not an AWB bank.", "El archivo seleccionado no es un banco AWB."));
         });
+        return entries;
     }
 
-    private async void OnPreviewEntryClick(object? sender, RoutedEventArgs e)
-    {
-        await PreviewSelectedAwbEntryAsync(autoPlay: true);
-    }
+    private static AwbEntryViewModel[]? ParseBankEntries(string json) =>
+        JsonSerializer.Deserialize<AwbMetadata>(json, JsonOptions())?.Entries?
+            .Select(entry => new AwbEntryViewModel(entry.Index, entry.Id, entry.Extension ?? "", entry.Size,
+                entry.Name ?? "", entry.CueNames ?? [], entry.Duration)).ToArray();
 
     private async void OnAddEntryClick(object? sender, RoutedEventArgs e)
     {
-        if (_awbEntries.Count == 0 || string.IsNullOrWhiteSpace(_acbPath) || string.IsNullOrWhiteSpace(_awbPath))
+        if (_busy || _publishing || !CanQueueSpecialChange())
+            return;
+        if (AwbEntriesGrid.SelectedItems.Count != 1 || AwbEntriesGrid.SelectedItem is not AwbEntryViewModel template ||
+            string.IsNullOrWhiteSpace(_acbPath) || string.IsNullOrWhiteSpace(_awbPath))
         {
             AppendLog(UiText.Current.SelectBankBeforeNewEntry);
             return;
         }
 
-        var template = AwbEntriesGrid.SelectedItem as AwbEntryViewModel ?? _awbEntries[0];
         var audioPath = await PickFileAsync(UiText.Current.PickNewEntryAudioTitle,
             [new FilePickerFileType("Audio") { Patterns = ["*.wav", "*.flac", "*.ogg", "*.mp3", "*.m4a", "*.aac", "*.aiff", "*.aif"] }]);
         if (string.IsNullOrWhiteSpace(audioPath))
@@ -400,7 +492,8 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var cueName = await PromptForTextAsync(UiText.Current.NewEntryNameTitle, UiText.Current.NewEntryNamePrompt,
+        var cueName = await PromptForTextAsync(UiText.Current.NewEntryNameTitle, Local($"Name for the new entry. Template: {template.PrimaryCue} (ID {template.Id})",
+                $"Nombre de la nueva entrada. Plantilla: {template.PrimaryCue} (ID {template.Id})"),
             Path.GetFileNameWithoutExtension(audioPath));
         if (string.IsNullOrWhiteSpace(cueName))
         {
@@ -408,8 +501,23 @@ public sealed partial class MainWindow : Window
         }
 
         var normalizedCueName = cueName.Trim();
-        if (_awbEntries.Any(entry => entry.CueNames.Contains(normalizedCueName, StringComparer.Ordinal)))
+        if (_pendingCueActions.Any(action => action.NewName == normalizedCueName))
         {
+            ShowStatus(Local("That cue name is already in use.", "Ese nombre ya se está usando."));
+            return;
+        }
+
+        if (_awbEntries.SelectMany(entry => entry.CueNames).Contains(normalizedCueName, StringComparer.Ordinal))
+        {
+            if (_replacementQueue.Count != 0 || _pendingCueActions.Count != 0)
+            {
+                ShowStatus(Local("Save or remove the pending edits before redirecting an existing cue.",
+                    "Guarda o quita las ediciones pendientes antes de redirigir una referencia existente."));
+                return;
+            }
+
+            if (!await ConfirmRedirectAsync(normalizedCueName))
+                return;
             _redirectEntryRequest = new RedirectEntryRequest(normalizedCueName, template.Id, audioPath);
             _newEntryRequest = null;
             AppendLog(UiText.Current.RedirectEntryQueued(normalizedCueName, template.Id));
@@ -420,14 +528,10 @@ public sealed partial class MainWindow : Window
             _redirectEntryRequest = null;
             AppendLog(UiText.Current.NewEntryQueued(normalizedCueName, template.Id));
         }
-        WavPathTextBox.Text = audioPath;
-        await LoadWavInfoAsync(audioPath);
-        SetPlayerSource(audioPath);
-        SavePreferences();
         UpdateCommandPreview();
     }
 
-    private async Task PreviewSelectedAwbEntryAsync(bool autoPlay)
+    private async Task PreviewAwbEntryAsync(AwbEntryViewModel entry, bool autoPlay)
     {
         if (string.IsNullOrWhiteSpace(_awbPath) || !File.Exists(_awbPath))
         {
@@ -435,8 +539,6 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var selectorMode = SelectorModeComboBox.SelectedIndex == 0 ? "--id" : "--index";
-        var selectorValue = ((int)(EntryNumberBox.Value ?? 0)).ToString();
         var previewDirectory = Path.Combine(_dataRoot, "work", "preview");
         await RunBusyAsync(async () =>
         {
@@ -447,8 +549,8 @@ public sealed partial class MainWindow : Window
                 _awbPath,
                 "--output",
                 previewDirectory,
-                selectorMode,
-                selectorValue
+                "--id",
+                entry.Id.ToString(CultureInfo.InvariantCulture)
             };
             if (!string.IsNullOrWhiteSpace(_acbPath) && File.Exists(_acbPath))
             {
@@ -460,6 +562,8 @@ public sealed partial class MainWindow : Window
             if (result.ExitCode != 0)
             {
                 AppendLog(result.CombinedOutput);
+                ShowStatus(Local("Could not load the selected audio. See the log.",
+                    "No se pudo cargar el audio seleccionado. Consulta el registro."));
                 return;
             }
 
@@ -470,6 +574,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
+            _loopEditorItem = null;
             if (preview.WavInfo is not null)
             {
                 ApplyWavInfo(preview.WavInfo);
@@ -481,6 +586,9 @@ public sealed partial class MainWindow : Window
             }
             ApplyPreviewLoop(preview);
             SetPlayerSource(preview.Wav);
+            ShowStatus("");
+            _previewEntryId = entry.Id;
+            UpdateSourceLabel();
             var decoder = string.IsNullOrWhiteSpace(preview.Decoder) ? UiText.Current.Unknown : preview.Decoder;
             AppendLog(UiText.Current.PreviewReady(decoder, preview.Wav));
             if (autoPlay)
@@ -516,410 +624,416 @@ public sealed partial class MainWindow : Window
 
     private async void OnPlaybackToggleClick(object? sender, RoutedEventArgs e)
     {
+        if (_busy)
+            return;
         if (_soundFlowPlayer.IsActive || _playbackProcess is not null && !_playbackProcess.HasExited)
         {
             StopPlayback();
             return;
         }
 
-        var source = _playerSourcePath;
-        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
-        {
-            var wavPath = WavPathTextBox.Text?.Trim();
-            if (!string.IsNullOrWhiteSpace(wavPath) && File.Exists(wavPath))
-            {
-                source = wavPath;
-                SetPlayerSource(source);
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
-        {
-            if (!string.IsNullOrWhiteSpace(_awbPath) && File.Exists(_awbPath))
-            {
-                await PreviewSelectedAwbEntryAsync(autoPlay: true);
-                return;
-            }
-
-            AppendLog(UiText.Current.SelectAudioToPlay);
-            return;
-        }
-
-        await StartPlaybackAsync();
+        if (_playerSourcePath is { } path && File.Exists(path))
+            await StartPlaybackAsync();
+        else if (AwbEntriesGrid.SelectedItem is AwbEntryViewModel entry)
+            await PreviewAwbEntryAsync(entry, autoPlay: true);
     }
 
-    private async void OnExecuteClick(object? sender, RoutedEventArgs e)
+    private async void OnExecuteClick(object? sender, RoutedEventArgs e) => await SaveBankAsync();
+
+    private async Task<bool> SaveBankAsync()
     {
-        var outputDirectory = await PickOutputDirectoryAsync();
-        if (string.IsNullOrWhiteSpace(outputDirectory))
+        if (_busy || _publishing || !HasPendingChanges || !ValidateInputs(out var acbPath, out var awbPath))
+            return false;
+
+        _publishing = true;
+        try
         {
-            return;
+            return await SaveBankToFolderAsync(acbPath, awbPath);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowStatus(Local("Could not open the export folder. See the log.", "No se pudo abrir la carpeta de exportación. Consulta el registro."));
+            AppendLog(ex.Message);
+            return false;
+        }
+        finally { _publishing = false; UpdateCommandPreview(); }
+    }
+
+    private async Task<bool> SaveBankToFolderAsync(string acbPath, string awbPath)
+    {
+        var outputDirectory = await PickDirectoryAsync(UiText.Current.PickExportFolderTitle, OutputDirectoryTextBox.Text, StorageProvider);
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+            return false;
+
+        var targetAcb = BuildExportPath(outputDirectory, _sourceAcbPath, ".acb");
+        var targetAwb = BuildExportPath(outputDirectory, _sourceAwbPath, ".awb");
+        if (new[] { targetAcb, targetAwb }.Any(target =>
+            IsSamePath(target, _sourceAcbPath) || IsSamePath(target, _sourceAwbPath)))
+        {
+            ShowStatus(UiText.Current.OutputMatchesSource);
+            return false;
+        }
+
+        if (_replacementQueue.Any(item => item.LoopMode != 2) &&
+            !await ConfirmActionAsync(Local("Save with loops", "Guardar con bucles"),
+                Local("The HCA encoder may trim audio after the end of each loop. Save with the selected loops?",
+                    "El codificador HCA puede recortar el audio después del final de cada bucle. ¿Guardar con los bucles seleccionados?"),
+                UiText.Current.Save))
+            return false;
+
+        if (!await PrepareOverwriteAsync(targetAcb, targetAwb))
+            return false;
 
         OutputDirectoryTextBox.Text = outputDirectory;
         SavePreferences();
-
-        if (!ValidateInputs(out var acbPath, out var awbPath, out var wavPath, out _))
-        {
-            return;
-        }
-
-        if (_newEntryRequest is not null)
-        {
-            if (_replacementQueue.Count > 0)
-            {
-                AppendLog(UiText.Current.NewEntryCannotBatch);
-                return;
-            }
-
-            await ExportNewEntryAsync(acbPath, awbPath, outputDirectory, _newEntryRequest);
-            return;
-        }
-
-        if (_redirectEntryRequest is not null)
-        {
-            if (_replacementQueue.Count > 0)
-            {
-                AppendLog(UiText.Current.NewEntryCannotBatch);
-                return;
-            }
-
-            await ExportRedirectEntryAsync(acbPath, awbPath, outputDirectory, _redirectEntryRequest);
-            return;
-        }
-
-        if (_pendingCueAction is not null)
-        {
-            if (_replacementQueue.Count > 0)
-            {
-                AppendLog(UiText.Current.CueActionCannotBatch);
-                return;
-            }
-
-            await ExportCueActionAsync(acbPath, awbPath, outputDirectory, _pendingCueAction);
-            return;
-        }
-
-        var jobs = BuildReplacementJobs(wavPath);
-        if (jobs.Count == 0)
-        {
-            AppendLog(UiText.Current.AddReplacementRequired);
-            return;
-        }
-
-        var stem = Path.GetFileNameWithoutExtension(awbPath);
-        var targetAwb = BuildExportPath(outputDirectory, awbPath, ".awb");
-        var targetAcb = BuildExportPath(outputDirectory, acbPath, ".acb");
-        if (IsSamePath(targetAcb, acbPath) || IsSamePath(targetAwb, awbPath))
-        {
-            AppendLog(UiText.Current.OutputMatchesSource);
-            return;
-        }
-
-        if (!await PrepareOverwriteAsync(targetAcb, targetAwb))
-        {
-            return;
-        }
-
-        if (jobs.Any(job => !TryResolvePatchAwbId(job, out _)))
-        {
-            return;
-        }
-
+        var completed = false;
         await RunBusyAsync(async () =>
         {
-            Directory.CreateDirectory(outputDirectory);
-            var currentAwb = awbPath;
-            var currentAcb = acbPath;
-            var intermediateFiles = new List<string>();
-
-            for (var i = 0; i < jobs.Count; i++)
+            var stage = new DirectoryInfo(Path.Combine(outputDirectory, $".lilac-export-{Guid.NewGuid():N}"));
+            try
             {
-                var job = jobs[i];
-                var isLast = i == jobs.Count - 1;
-                var nextAwb = isLast ? targetAwb : Path.Combine(outputDirectory, $"{stem}.batch-{i + 1}.awb");
-                var nextAcb = isLast ? targetAcb : Path.Combine(outputDirectory, $"{Path.GetFileNameWithoutExtension(acbPath)}.batch-{i + 1}.acb");
-                if (!isLast)
+                // Stage beside the destination so publication uses same-volume moves.
+                stage.Create();
+                OpenExportFolderButton.IsVisible = false;
+                ShowStatus(Local("Saving bank…", "Guardando banco…"));
+                var stagedAcb = Path.Combine(stage.FullName, Path.GetFileName(targetAcb));
+                var stagedAwb = Path.Combine(stage.FullName, Path.GetFileName(targetAwb));
+                var written = await ExportQueuedBankAsync(acbPath, awbPath, stagedAcb, stagedAwb, stage);
+                if (!written)
                 {
-                    intermediateFiles.Add(nextAwb);
-                    intermediateFiles.Add(nextAcb);
-                    intermediateFiles.Add($"{nextAwb}.wav-replace-report.json");
-                    intermediateFiles.Add($"{nextAwb}.replace-report.json");
-                    intermediateFiles.Add($"{nextAcb}.patch-report.json");
-                    intermediateFiles.Add($"{nextAcb}.stream-awb-report.json");
-                }
-
-                var replaceArgs = new List<string>
-                {
-                    "replace-awb-wav",
-                    currentAwb,
-                    nextAwb,
-                    job.AudioPath,
-                    job.SelectorMode,
-                    job.Entry.ToString()
-                };
-
-                AddLoopArgs(replaceArgs, job);
-                if (KeepHcaCheckBox.IsChecked == true)
-                {
-                    replaceArgs.Add("--keep-hca");
-                }
-
-                AppendLog(UiText.Current.BuildingAwb(i + 1, jobs.Count, job.Label));
-                var replaceResult = await RunAudioCommandAsync(replaceArgs);
-                AppendLog(replaceResult.CombinedOutput);
-                if (replaceResult.ExitCode != 0)
-                {
+                    ShowStatus(Local("Could not save the bank. See the log for details.", "No se pudo guardar el banco. Consulta el registro."));
                     return;
                 }
 
-                var replaceReport = LoadReplaceReport(nextAwb);
-                LogReplaceWarnings(replaceReport);
-                if (HasReplaceErrors(replaceReport))
+                var inspection = await RunAudioCommandAsync(["inspect", stagedAwb, "--acb", stagedAcb, "--include-duration"]);
+                var entries = inspection.ExitCode == 0 ? ParseBankEntries(inspection.Stdout) : null;
+                if (entries is null || new FileInfo(stagedAcb).Length == 0)
                 {
+                    ShowStatus(Local("The exported bank could not be verified.", "No se pudo verificar el banco exportado."));
+                    AppendLog(inspection.CombinedOutput);
                     return;
                 }
 
-                if (!TryResolvePatchAwbId(job, out var patchAwbId))
+                PublishExport(stage, outputDirectory);
+                completed = true;
+                var selectedId = (AwbEntriesGrid.SelectedItem as AwbEntryViewModel)?.Id;
+                ClearPendingChanges();
+                SetOpenBank(targetAcb, targetAwb, entries, selectedId);
+                _lastExportFolder = outputDirectory;
+                OpenExportFolderButton.IsVisible = true;
+                ShowStatus(Local($"Bank saved in {outputDirectory}", $"Banco guardado en {outputDirectory}"));
+            }
+            catch (BankPublicationException ex)
+            {
+                // Retain the stage when rollback itself could not restore every file.
+                ShowStatus(Local("Could not restore the previous export. See the log.", "No se pudo restaurar la exportación anterior. Consulta el registro."));
+                AppendLog(ex.Message);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+            {
+                ShowStatus(Local("Could not save the bank. See the log for details.", "No se pudo guardar el banco. Consulta el registro."));
+                AppendLog(ex.Message);
+            }
+            finally
+            {
+                if (stage.Exists && (completed || !Directory.Exists(Path.Combine(stage.FullName, "previous"))))
                 {
-                    return;
+                    try { stage.Delete(true); }
+                    catch (IOException ex) { AppendLog(ex.Message); }
+                    catch (UnauthorizedAccessException ex) { AppendLog(ex.Message); }
                 }
+            }
+        });
+        return completed;
+    }
 
-                var patchArgs = new List<string>
-                {
-                    "patch-acb-waveform",
-                    currentAcb,
-                    nextAcb,
-                    "--id",
-                    patchAwbId.ToString(),
-                    "--samples",
-                    replaceReport.EffectiveSampleCount.ToString(),
-                    "--encode-type",
-                    "2"
-                };
-                if (replaceReport.PreparedWavInfo?.Channels is > 0)
-                {
-                    patchArgs.Add("--channels");
-                    patchArgs.Add(replaceReport.PreparedWavInfo.Channels.Value.ToString());
-                }
-                if (replaceReport.PreparedWavInfo?.SampleRate is > 0)
-                {
-                    patchArgs.Add("--sampling-rate");
-                    patchArgs.Add(replaceReport.PreparedWavInfo.SampleRate.Value.ToString());
-                }
+    private async Task<bool> ExportQueuedBankAsync(string acbPath, string awbPath, string targetAcb, string targetAwb, DirectoryInfo stage)
+    {
+        if (_redirectEntryRequest is { } redirect)
+            return await ExportRedirectEntryAsync(acbPath, awbPath, targetAcb, targetAwb, redirect);
 
-                if (replaceReport.LoopStart is not null && replaceReport.LoopEnd is not null)
-                {
-                    patchArgs.Add("--loop-start");
-                    patchArgs.Add(replaceReport.LoopStart.Value.ToString());
-                    patchArgs.Add("--loop-end");
-                    patchArgs.Add(replaceReport.LoopEnd.Value.ToString());
-                }
-                else
-                {
-                    patchArgs.Add("--no-loop");
-                }
-                AppendLog(UiText.Current.PatchingBank(i + 1, jobs.Count));
-                var patchResult = await RunAudioCommandAsync(patchArgs);
-                AppendLog(patchResult.CombinedOutput);
-                if (patchResult.ExitCode != 0)
-                {
-                    return;
-                }
+        if (_newEntryRequest is { } add)
+        {
+            if (_replacementQueue.Count == 0 && _pendingCueActions.Count == 0)
+                return await ExportNewEntryAsync(acbPath, awbPath, targetAcb, targetAwb, add);
 
-                currentAcb = nextAcb;
-                currentAwb = nextAwb;
+            // Resolve the template before a queued rename or deletion changes its cue.
+            var intermediate = stage.CreateSubdirectory("addition");
+            var addedAcb = Path.Combine(intermediate.FullName, Path.GetFileName(targetAcb));
+            var addedAwb = Path.Combine(intermediate.FullName, Path.GetFileName(targetAwb));
+            if (!await ExportNewEntryAsync(acbPath, awbPath, addedAcb, addedAwb, add))
+                return false;
+            acbPath = addedAcb;
+            awbPath = addedAwb;
+        }
+
+        return await ExportPendingEditsAsync(acbPath, awbPath, targetAcb, targetAwb);
+    }
+
+    private async Task<bool> ExportReplacementsAsync(string acbPath, string awbPath, string targetAcb, string targetAwb)
+    {
+        var jobs = BuildReplacementJobs();
+        var outputDirectory = Path.GetDirectoryName(targetAcb)!;
+        var stem = Path.GetFileNameWithoutExtension(awbPath);
+        var currentAwb = awbPath;
+        var currentAcb = acbPath;
+        var intermediateFiles = new List<string>();
+
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var job = jobs[i];
+            var isLast = i == jobs.Count - 1;
+            var nextAwb = isLast ? targetAwb : Path.Combine(outputDirectory, $"{stem}.batch-{i + 1}.awb");
+            var nextAcb = isLast ? targetAcb : Path.Combine(outputDirectory, $"{Path.GetFileNameWithoutExtension(acbPath)}.batch-{i + 1}.acb");
+            if (!isLast)
+            {
+                intermediateFiles.Add(nextAwb);
+                intermediateFiles.Add(nextAcb);
+                intermediateFiles.Add($"{nextAwb}.wav-replace-report.json");
+                intermediateFiles.Add($"{nextAwb}.replace-report.json");
+                intermediateFiles.Add($"{nextAcb}.patch-report.json");
+                intermediateFiles.Add($"{nextAcb}.stream-awb-report.json");
             }
 
-            var streamPatchArgs = new List<string>
+            var replaceArgs = new List<string>
             {
-                "patch-acb-stream-awb",
-                "--provenance", ExportProvenance,
-                targetAcb,
-                targetAcb,
-                "--awb",
-                targetAwb,
-                "--name",
-                Path.GetFileNameWithoutExtension(awbPath)
+                "replace-awb-wav",
+                currentAwb,
+                nextAwb,
+                job.AudioPath,
+                "--id",
+                job.Entry.ToString(CultureInfo.InvariantCulture)
             };
 
-            AppendLog(UiText.Current.UpdatingBankInfo);
-            var streamPatchResult = await RunAudioCommandAsync(streamPatchArgs);
-            AppendLog(streamPatchResult.CombinedOutput);
-            if (streamPatchResult.ExitCode == 0)
+            AddLoopArgs(replaceArgs, job);
+            if (_keepHca)
             {
-                DeleteIntermediateFiles(intermediateFiles);
-                if (KeepReportsCheckBox.IsChecked != true)
-                {
-                    DeleteExportReports(targetAcb, targetAwb);
-                }
-                AppendLog(UiText.Current.Done(targetAcb));
-                AppendLog(UiText.Current.Done(targetAwb));
+                replaceArgs.Add("--keep-hca");
             }
-        });
-    }
 
-    private async Task ExportNewEntryAsync(string acbPath, string awbPath, string outputDirectory, NewEntryRequest request)
-    {
-        var targetAwb = BuildExportPath(outputDirectory, awbPath, ".awb");
-        var targetAcb = BuildExportPath(outputDirectory, acbPath, ".acb");
-        if (IsSamePath(targetAcb, acbPath) || IsSamePath(targetAwb, awbPath))
-        {
-            AppendLog(UiText.Current.OutputMatchesSource);
-            return;
+            ShowStatus(UiText.Current.BuildingAwb(i + 1, jobs.Count, job.Label));
+            var replaceResult = await RunAudioCommandAsync(replaceArgs);
+            AppendLog(replaceResult.CombinedOutput);
+            if (replaceResult.ExitCode != 0)
+            {
+                return false;
+            }
+
+            var replaceReport = LoadReplaceReport(nextAwb);
+            LogReplaceWarnings(replaceReport);
+            if (HasReplaceErrors(replaceReport))
+            {
+                return false;
+            }
+
+            var patchArgs = new List<string>
+            {
+                "patch-acb-waveform",
+                currentAcb,
+                nextAcb,
+                "--id",
+                job.Entry.ToString(CultureInfo.InvariantCulture),
+                "--samples",
+                replaceReport.EffectiveSampleCount.ToString(),
+                "--encode-type",
+                "2"
+            };
+            if (replaceReport.PreparedWavInfo?.Channels is > 0)
+            {
+                patchArgs.Add("--channels");
+                patchArgs.Add(replaceReport.PreparedWavInfo.Channels.Value.ToString());
+            }
+            if (replaceReport.PreparedWavInfo?.SampleRate is > 0)
+            {
+                patchArgs.Add("--sampling-rate");
+                patchArgs.Add(replaceReport.PreparedWavInfo.SampleRate.Value.ToString());
+            }
+
+            if (replaceReport.LoopStart is not null && replaceReport.LoopEnd is not null)
+            {
+                patchArgs.Add("--loop-start");
+                patchArgs.Add(replaceReport.LoopStart.Value.ToString());
+                patchArgs.Add("--loop-end");
+                patchArgs.Add(replaceReport.LoopEnd.Value.ToString());
+            }
+            else
+            {
+                patchArgs.Add("--no-loop");
+            }
+            ShowStatus(UiText.Current.PatchingBank(i + 1, jobs.Count));
+            var patchResult = await RunAudioCommandAsync(patchArgs);
+            AppendLog(patchResult.CombinedOutput);
+            if (patchResult.ExitCode != 0)
+            {
+                return false;
+            }
+
+            currentAcb = nextAcb;
+            currentAwb = nextAwb;
         }
 
-        if (!await PrepareOverwriteAsync(targetAcb, targetAwb))
+        var streamPatchArgs = new List<string>
         {
-            return;
-        }
+            "patch-acb-stream-awb",
+            "--provenance", ExportProvenance,
+            targetAcb,
+            targetAcb,
+            "--awb",
+            targetAwb,
+            "--name",
+            Path.GetFileNameWithoutExtension(_sourceAwbPath)
+        };
 
-        await RunBusyAsync(async () =>
-        {
-            var stage = Path.Combine(_dataRoot, "work", $"new-entry-{Guid.NewGuid():N}");
-            Directory.CreateDirectory(stage);
-            try
-            {
-                var encodedAwb = Path.Combine(stage, "encoded.awb");
-                var encodeResult = await RunAudioCommandAsync([
-                    "replace-awb-wav", awbPath, encodedAwb, request.AudioPath,
-                    "--id", request.TemplateAwbId.ToString(), "--no-loop", "--keep-hca"]);
-                AppendLog(encodeResult.CombinedOutput);
-                if (encodeResult.ExitCode != 0)
-                {
-                    return;
-                }
+        AppendLog(UiText.Current.UpdatingBankInfo);
+        var streamPatchResult = await RunAudioCommandAsync(streamPatchArgs);
+        AppendLog(streamPatchResult.CombinedOutput);
+        if (streamPatchResult.ExitCode != 0)
+            return false;
 
-                var replacementHca = encodedAwb + ".replacement.hca";
-                var report = LoadReplaceReport(encodedAwb);
-                var addResult = await RunAudioCommandAsync([
-                    "add-acb-awb-hca",
-                    "--acb", acbPath,
-                    "--awb", awbPath,
-                    "--hca", replacementHca,
-                    "--output-acb", targetAcb,
-                    "--output-awb", targetAwb,
-                    "--name", request.CueName,
-                    "--template-name", FindCueName(request.TemplateAwbId),
-                    "--awb-id", FindNextAwbId().ToString(),
-                    "--samples", report.EffectiveSampleCount.ToString(),
-                    "--channels", (report.PreparedWavInfo?.Channels ?? _wavChannels).ToString(),
-                    "--sample-rate", (report.PreparedWavInfo?.SampleRate ?? _wavSampleRate).ToString(),
-                    "--length-ms", Math.Max(1, (int)Math.Round(report.EffectiveSampleCount * 1000d / Math.Max(1, report.PreparedWavInfo?.SampleRate ?? _wavSampleRate))).ToString()
-                ]);
-                AppendLog(addResult.CombinedOutput);
-                if (addResult.ExitCode != 0)
-                {
-                    return;
-                }
-
-                var streamResult = await RunAudioCommandAsync([
-                    "patch-acb-stream-awb", "--provenance", ExportProvenance, targetAcb, targetAcb, "--awb", targetAwb,
-                    "--name", Path.GetFileNameWithoutExtension(awbPath)]);
-                AppendLog(streamResult.CombinedOutput);
-                if (streamResult.ExitCode == 0)
-                {
-                    if (KeepReportsCheckBox.IsChecked != true)
-                    {
-                        DeleteExportReports(targetAcb, targetAwb);
-                    }
-                    AppendLog(UiText.Current.NewEntryExported(request.CueName));
-                    _newEntryRequest = null;
-                    AppendLog(UiText.Current.Done(targetAcb));
-                    AppendLog(UiText.Current.Done(targetAwb));
-                }
-            }
-            finally
-            {
-                try { Directory.Delete(stage, true); } catch { }
-            }
-        });
+        DeleteIntermediateFiles(intermediateFiles);
+        if (!_keepReports) DeleteExportReports(targetAcb, targetAwb);
+        return true;
     }
 
-    private async Task ExportRedirectEntryAsync(string acbPath, string awbPath, string outputDirectory, RedirectEntryRequest request)
+    private async Task<bool> ExportNewEntryAsync(string acbPath, string awbPath, string targetAcb, string targetAwb, NewEntryRequest request)
     {
-        var targetAwb = BuildExportPath(outputDirectory, awbPath, ".awb");
-        var targetAcb = BuildExportPath(outputDirectory, acbPath, ".acb");
-        if (IsSamePath(targetAcb, acbPath) || IsSamePath(targetAwb, awbPath) || !await PrepareOverwriteAsync(targetAcb, targetAwb)) return;
-
-        await RunBusyAsync(async () =>
+        var stage = Path.Combine(_dataRoot, "work", $"new-entry-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stage);
+        try
         {
-            var stage = Path.Combine(_dataRoot, "work", $"redirect-entry-{Guid.NewGuid():N}");
-            Directory.CreateDirectory(stage);
-            try
+            var encodedAwb = Path.Combine(stage, "encoded.awb");
+            var encodeResult = await RunAudioCommandAsync([
+                "replace-awb-wav", awbPath, encodedAwb, request.AudioPath,
+                "--id", request.TemplateAwbId.ToString(), "--no-loop", "--keep-hca"]);
+            AppendLog(encodeResult.CombinedOutput);
+            if (encodeResult.ExitCode != 0)
             {
-                var encodedAwb = Path.Combine(stage, "encoded.awb");
-                var encodeResult = await RunAudioCommandAsync(["replace-awb-wav", awbPath, encodedAwb, request.AudioPath, "--id", request.TemplateAwbId.ToString(), "--no-loop", "--keep-hca"]);
-                AppendLog(encodeResult.CombinedOutput);
-                if (encodeResult.ExitCode != 0) return;
-                var report = LoadReplaceReport(encodedAwb);
-                var result = await RunAudioCommandAsync([
-                    "redirect-acb-cue-awb-hca", "--acb", acbPath, "--awb", awbPath,
-                    "--hca", encodedAwb + ".replacement.hca", "--output-acb", targetAcb, "--output-awb", targetAwb,
-                    "--cue-name", request.CueName, "--awb-id", FindNextAwbId().ToString(),
-                    "--samples", report.EffectiveSampleCount.ToString(),
-                    "--channels", (report.PreparedWavInfo?.Channels ?? _wavChannels).ToString(),
-                    "--sample-rate", (report.PreparedWavInfo?.SampleRate ?? _wavSampleRate).ToString(),
-                    "--length-ms", Math.Max(1, (int)Math.Round(report.EffectiveSampleCount * 1000d / Math.Max(1, report.PreparedWavInfo?.SampleRate ?? _wavSampleRate))).ToString()
-                ]);
-                AppendLog(result.CombinedOutput);
-                if (result.ExitCode != 0) return;
-                var stream = await RunAudioCommandAsync(["patch-acb-stream-awb", "--provenance", ExportProvenance, targetAcb, targetAcb, "--awb", targetAwb, "--name", Path.GetFileNameWithoutExtension(awbPath)]);
-                AppendLog(stream.CombinedOutput);
-                if (stream.ExitCode == 0)
-                {
-                    if (KeepReportsCheckBox.IsChecked != true) DeleteExportReports(targetAcb, targetAwb);
-                    _redirectEntryRequest = null;
-                    AppendLog(UiText.Current.RedirectEntryExported(request.CueName));
-                    AppendLog(UiText.Current.Done(targetAcb));
-                    AppendLog(UiText.Current.Done(targetAwb));
-                }
+                return false;
             }
-            finally
+
+            var replacementHca = encodedAwb + ".replacement.hca";
+            var report = LoadReplaceReport(encodedAwb);
+            var addResult = await RunAudioCommandAsync([
+                "add-acb-awb-hca",
+                "--acb", acbPath,
+                "--awb", awbPath,
+                "--hca", replacementHca,
+                "--output-acb", targetAcb,
+                "--output-awb", targetAwb,
+                "--name", request.CueName,
+                "--template-name", FindCueName(request.TemplateAwbId),
+                "--awb-id", FindNextAwbId().ToString(),
+                "--samples", report.EffectiveSampleCount.ToString(),
+                "--channels", (report.PreparedWavInfo?.Channels ?? _wavChannels).ToString(),
+                "--sample-rate", (report.PreparedWavInfo?.SampleRate ?? _wavSampleRate).ToString(),
+                "--length-ms", Math.Max(1, (int)Math.Round(report.EffectiveSampleCount * 1000d / Math.Max(1, report.PreparedWavInfo?.SampleRate ?? _wavSampleRate))).ToString()
+            ]);
+            AppendLog(addResult.CombinedOutput);
+            if (addResult.ExitCode != 0)
             {
-                try { Directory.Delete(stage, true); } catch { }
+                return false;
             }
-        });
+
+            var streamResult = await RunAudioCommandAsync([
+                "patch-acb-stream-awb", "--provenance", ExportProvenance, targetAcb, targetAcb, "--awb", targetAwb,
+                "--name", Path.GetFileNameWithoutExtension(_sourceAwbPath)]);
+            AppendLog(streamResult.CombinedOutput);
+            if (streamResult.ExitCode != 0) return false;
+            if (!_keepReports) DeleteExportReports(targetAcb, targetAwb);
+            return true;
+        }
+        finally
+        {
+            try { Directory.Delete(stage, true); } catch { }
+        }
     }
 
-    private async Task ExportCueActionAsync(string acbPath, string awbPath, string outputDirectory, CueAction action)
+    private async Task<bool> ExportRedirectEntryAsync(string acbPath, string awbPath, string targetAcb, string targetAwb, RedirectEntryRequest request)
     {
-        var targetAcb = BuildExportPath(outputDirectory, acbPath, ".acb");
-        var targetAwb = BuildExportPath(outputDirectory, awbPath, ".awb");
-        if (IsSamePath(targetAcb, acbPath) || IsSamePath(targetAwb, awbPath) || !await PrepareOverwriteAsync(targetAcb, targetAwb))
+        var stage = Path.Combine(_dataRoot, "work", $"redirect-entry-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stage);
+        try
         {
-            return;
+            var encodedAwb = Path.Combine(stage, "encoded.awb");
+            var encodeResult = await RunAudioCommandAsync(["replace-awb-wav", awbPath, encodedAwb, request.AudioPath, "--id", request.TemplateAwbId.ToString(), "--no-loop", "--keep-hca"]);
+            AppendLog(encodeResult.CombinedOutput);
+            if (encodeResult.ExitCode != 0) return false;
+            var report = LoadReplaceReport(encodedAwb);
+            var result = await RunAudioCommandAsync([
+                "redirect-acb-cue-awb-hca", "--acb", acbPath, "--awb", awbPath,
+                "--hca", encodedAwb + ".replacement.hca", "--output-acb", targetAcb, "--output-awb", targetAwb,
+                "--cue-name", request.CueName, "--awb-id", FindNextAwbId().ToString(),
+                "--samples", report.EffectiveSampleCount.ToString(),
+                "--channels", (report.PreparedWavInfo?.Channels ?? _wavChannels).ToString(),
+                "--sample-rate", (report.PreparedWavInfo?.SampleRate ?? _wavSampleRate).ToString(),
+                "--length-ms", Math.Max(1, (int)Math.Round(report.EffectiveSampleCount * 1000d / Math.Max(1, report.PreparedWavInfo?.SampleRate ?? _wavSampleRate))).ToString()
+            ]);
+            AppendLog(result.CombinedOutput);
+            if (result.ExitCode != 0) return false;
+            var stream = await RunAudioCommandAsync(["patch-acb-stream-awb", "--provenance", ExportProvenance, targetAcb, targetAcb, "--awb", targetAwb, "--name", Path.GetFileNameWithoutExtension(_sourceAwbPath)]);
+            AppendLog(stream.CombinedOutput);
+            if (stream.ExitCode != 0) return false;
+            if (!_keepReports) DeleteExportReports(targetAcb, targetAwb);
+            return true;
+        }
+        finally
+        {
+            try { Directory.Delete(stage, true); } catch { }
+        }
+    }
+
+    private async Task<bool> ExportPendingEditsAsync(string acbPath, string awbPath, string targetAcb, string targetAwb)
+    {
+        if (_replacementQueue.Count != 0)
+        {
+            if (!await ExportReplacementsAsync(acbPath, awbPath, targetAcb, targetAwb))
+                return false;
+            acbPath = targetAcb;
+            awbPath = targetAwb;
         }
 
-        await RunBusyAsync(async () =>
+        if (_pendingCueActions.Count == 0)
+            return true;
+
+        for (var i = 0; i < _pendingCueActions.Count; i++)
         {
-            var command = new List<string> { action.Kind == "rename" ? "rename-acb-cue" : "delete-acb-cue", "--acb", acbPath, "--output", targetAcb, "--cue-name", action.OldName };
+            var action = _pendingCueActions[i];
+            var nextAcb = targetAcb + $".cue-{i}";
+            ShowStatus(UiText.Current.PatchingBank(i + 1, _pendingCueActions.Count));
+            var command = new List<string> { action.Kind == "rename" ? "rename-acb-cue" : "delete-acb-cue",
+                "--acb", acbPath, "--output", nextAcb, "--cue-name", action.OldName };
             if (action.Kind == "rename")
                 command.AddRange(["--awb-id", action.AwbId.ToString(CultureInfo.InvariantCulture), "--new-name", action.NewName!]);
             var result = await RunAudioCommandAsync(command);
             AppendLog(result.CombinedOutput);
-            if (result.ExitCode != 0) return;
+            if (result.ExitCode != 0)
+                return false;
 
-            File.Copy(awbPath, targetAwb, overwrite: true);
-            var streamResult = await RunAudioCommandAsync(["patch-acb-stream-awb", "--provenance", ExportProvenance, targetAcb, targetAcb, "--awb", targetAwb, "--name", Path.GetFileNameWithoutExtension(awbPath)]);
-            AppendLog(streamResult.CombinedOutput);
-            if (streamResult.ExitCode == 0)
-            {
-                if (KeepReportsCheckBox.IsChecked != true) DeleteExportReports(targetAcb, targetAwb);
-                AppendLog(UiText.Current.Done(targetAcb));
-                AppendLog(UiText.Current.Done(targetAwb));
-                _pendingCueAction = null;
-            }
-        });
+            File.Move(nextAcb, targetAcb, overwrite: true);
+            acbPath = targetAcb;
+        }
+
+        if (!IsSamePath(awbPath, targetAwb))
+            File.Copy(awbPath, targetAwb);
+
+        var streamResult = await RunAudioCommandAsync(["patch-acb-stream-awb", "--provenance", ExportProvenance,
+            targetAcb, targetAcb, "--awb", targetAwb, "--name", Path.GetFileNameWithoutExtension(_sourceAwbPath)]);
+        AppendLog(streamResult.CombinedOutput);
+        if (streamResult.ExitCode != 0)
+            return false;
+        if (!_keepReports) DeleteExportReports(targetAcb, targetAwb);
+        return true;
     }
 
     private async Task<bool> ConfirmCueDeleteAsync(string cueName)
     {
         var dialog = new Window { Title = UiText.Current.DeleteEntryTitle, Width = 460, SizeToContent = SizeToContent.Height, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
-        var cancel = new Button { Content = UiText.Current.Cancel, MinWidth = 100 };
+        var cancel = new Button { Content = UiText.Current.Cancel, MinWidth = 100, IsCancel = true };
         var confirm = new Button { Content = UiText.Current.Delete, MinWidth = 100 };
         dialog.Content = new StackPanel { Margin = new Avalonia.Thickness(18), Spacing = 14, Children = {
-            new TextBlock { Text = UiText.Current.DeleteEntryPrompt(cueName), TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+            new TextBlock { Text = Local($"Delete the cue “{cueName}” from the ACB? The audio remains in the AWB.",
+                $"¿Eliminar la referencia «{cueName}» del ACB? El audio se conserva en el AWB."), TextWrapping = Avalonia.Media.TextWrapping.Wrap },
             new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Children = { cancel, confirm } }
         }};
         cancel.Click += (_, _) => dialog.Close(false);
@@ -939,8 +1053,8 @@ public sealed partial class MainWindow : Window
     private async Task<string?> PromptForTextAsync(string title, string prompt, string initialValue)
     {
         var input = new TextBox { Text = initialValue, MinWidth = 420 };
-        var ok = new Button { Content = UiText.Current.Accept, MinWidth = 100 };
-        var cancel = new Button { Content = UiText.Current.Cancel, MinWidth = 100 };
+        var ok = new Button { Content = UiText.Current.Accept, MinWidth = 100, IsDefault = true };
+        var cancel = new Button { Content = UiText.Current.Cancel, MinWidth = 100, IsCancel = true };
         var dialog = new Window
         {
             Title = title, Width = 520, SizeToContent = SizeToContent.Height, CanResize = false,
@@ -954,13 +1068,14 @@ public sealed partial class MainWindow : Window
         };
         cancel.Click += (_, _) => dialog.Close(false);
         ok.Click += (_, _) => dialog.Close(true);
+        dialog.Opened += (_, _) => { input.Focus(); input.SelectAll(); };
         var accepted = await dialog.ShowDialog<bool>(this);
         return accepted ? input.Text?.Trim() : null;
     }
 
     private void OnLoopModeChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (!_uiReady)
+        if (!_uiReady || _updatingLoopControls)
         {
             return;
         }
@@ -972,44 +1087,34 @@ public sealed partial class MainWindow : Window
 
         SetLoopEnabled(LoopModeComboBox.SelectedIndex == 1 || LoopModeComboBox.SelectedIndex == 0 && _wavLoopStart is not null);
         UpdateLoopVisuals();
-        SavePreferences();
-        UpdateCommandPreview();
-    }
-
-    private void OnSelectorChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (!_uiReady)
-        {
-            return;
-        }
-
-        SavePreferences();
-        UpdateCommandPreview();
-    }
-
-    private void OnSelectorNumberChanged(object? sender, NumericUpDownValueChangedEventArgs e)
-    {
-        if (!_uiReady)
-        {
-            return;
-        }
-
-        SavePreferences();
+        UpdatePendingLoop();
         UpdateCommandPreview();
     }
 
     private void OnAwbEntrySelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (!_uiReady || AwbEntriesGrid.SelectedItem is not AwbEntryViewModel entry)
-        {
+        if (!_uiReady || _restoringEntrySelection)
             return;
+        var entry = AwbEntriesGrid.SelectedItem as AwbEntryViewModel;
+        if (!_loadingReplacement && _previewEntryId is not null && entry?.Id != _previewEntryId)
+        {
+            ReplacementQueueGrid.SelectedItem = null;
+            ClearPreview();
         }
-
-        SelectorModeComboBox.SelectedIndex = 0;
-        EntryNumberBox.Value = entry.Id;
-        UpdateSelectedEntryDetails(entry);
         SavePreferences();
         UpdateCommandPreview();
+    }
+
+    private async void OnAwbEntryDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        var source = e.Source as Visual;
+        var row = source as DataGridRow ?? source?.FindAncestorOfType<DataGridRow>();
+        if (!MainMenu.IsEnabled || row?.DataContext is not AwbEntryViewModel entry)
+            return;
+
+        e.Handled = true;
+        AwbEntriesGrid.SelectedItem = entry;
+        await PreviewAwbEntryAsync(entry, autoPlay: true);
     }
 
     private void OnAwbEntriesPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -1033,199 +1138,151 @@ public sealed partial class MainWindow : Window
 
     private async void OnSubstituteClick(object? sender, RoutedEventArgs e)
     {
-        var path = await PickFileAsync(UiText.Current.PickReplacementAudioTitle, [new FilePickerFileType("Audio") { Patterns = ["*.wav", "*.flac", "*.ogg", "*.mp3", "*.m4a", "*.aac", "*.aiff", "*.aif"] }]);
-        if (string.IsNullOrWhiteSpace(path))
-        {
+        if (_busy || _publishing || AwbEntriesGrid.SelectedItems.Count != 1 ||
+            AwbEntriesGrid.SelectedItem is not AwbEntryViewModel entry || !CanQueueBankEdit())
             return;
-        }
 
-        WavPathTextBox.Text = path;
-        await LoadWavInfoAsync(path);
-        SetPlayerSource(path);
-
-        AddReplacementToQueue(path, (int)(EntryNumberBox.Value ?? 0));
-        SavePreferences();
+        var path = await PickFileAsync(UiText.Current.PickReplacementAudioTitle, [new FilePickerFileType("Audio") { Patterns = ["*.wav", "*.flac", "*.ogg", "*.mp3", "*.m4a", "*.aac", "*.aiff", "*.aif"] }]);
+        if (path is not null)
+            await QueueReplacementAsync(entry, path);
     }
 
     private async void OnRenameEntryClick(object? sender, RoutedEventArgs e)
     {
-        if (AwbEntriesGrid.SelectedItem is not AwbEntryViewModel entry || string.IsNullOrWhiteSpace(_acbPath))
+        if (_busy || _publishing || !CanQueueBankEdit())
+            return;
+        if (AwbEntriesGrid.SelectedItems.Count != 1 || AwbEntriesGrid.SelectedItem is not AwbEntryViewModel entry ||
+            string.IsNullOrWhiteSpace(_acbPath))
         {
             AppendLog(UiText.Current.SelectEntryBeforeAction);
             return;
         }
 
-        var currentName = entry.CueNames.FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)) ?? entry.Name;
+        if (HasCueChange(entry.Id))
+            return;
+        var currentName = await PickCueNameAsync(entry);
+        if (currentName is null)
+            return;
         var newName = await PromptForTextAsync(UiText.Current.RenameEntryTitle, UiText.Current.RenameEntryPrompt, currentName);
         if (string.IsNullOrWhiteSpace(newName) || string.Equals(newName, currentName, StringComparison.Ordinal))
         {
             return;
         }
 
-        _pendingCueAction = new CueAction("rename", entry.Id, currentName, newName);
+        if (_awbEntries.SelectMany(candidate => candidate.CueNames).Contains(newName, StringComparer.Ordinal) ||
+            _pendingCueActions.Any(action => action.NewName == newName) || _newEntryRequest?.CueName == newName)
+        {
+            ShowStatus(Local("That cue name is already in use.", "Ese nombre ya se está usando."));
+            return;
+        }
+        _pendingCueActions.Add(new CueAction("rename", entry.Id, currentName, newName));
         AppendLog(UiText.Current.CueActionQueued(newName, "rename"));
         UpdateCommandPreview();
     }
 
     private async void OnDeleteEntryClick(object? sender, RoutedEventArgs e)
     {
-        if (AwbEntriesGrid.SelectedItem is not AwbEntryViewModel entry || string.IsNullOrWhiteSpace(_acbPath))
+        if (_busy || _publishing || !CanQueueBankEdit())
+            return;
+        if (AwbEntriesGrid.SelectedItems.Count != 1 || AwbEntriesGrid.SelectedItem is not AwbEntryViewModel entry ||
+            string.IsNullOrWhiteSpace(_acbPath))
         {
             AppendLog(UiText.Current.SelectEntryBeforeAction);
             return;
         }
 
-        var name = entry.CueNames.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? entry.Name;
-        if (!await ConfirmCueDeleteAsync(name))
+        if (HasCueChange(entry.Id) || _replacementQueue.Any(item => item.Entry == entry.Id))
+        {
+            ShowStatus(Local("Remove this entry’s pending changes before deleting it.",
+                "Quita los cambios pendientes de esta entrada antes de eliminarla."));
+            return;
+        }
+        var name = await PickCueNameAsync(entry);
+        if (string.IsNullOrWhiteSpace(name) || !await ConfirmCueDeleteAsync(name))
         {
             return;
         }
 
-        _pendingCueAction = new CueAction("delete", entry.Id, name, null);
+        _pendingCueActions.Add(new CueAction("delete", entry.Id, name, null));
         AppendLog(UiText.Current.CueActionQueued(name, "delete"));
-        UpdateCommandPreview();
-    }
-
-    private void OnAddReplacementClick(object? sender, RoutedEventArgs e)
-    {
-        var audioPath = WavPathTextBox.Text?.Trim() ?? "";
-        if (!File.Exists(audioPath))
-        {
-            AppendLog(UiText.Current.SelectReplacementBeforeQueue);
-            return;
-        }
-
-        AddReplacementToQueue(audioPath, (int)(EntryNumberBox.Value ?? 0));
-    }
-
-    private void OnReplacementBeginningEdit(object? sender, DataGridBeginningEditEventArgs e)
-    {
-        _editingReplacementEntry = e.Row.DataContext is ReplacementQueueItem item ? item.Entry : null;
-    }
-
-    private void OnReplacementCellEditEnded(object? sender, DataGridCellEditEndedEventArgs e)
-    {
-        if (e.Row.DataContext is not ReplacementQueueItem item)
-        {
-            return;
-        }
-
-        if (IsReplacementEntryAvailable(item.SelectorMode, item.Entry, item))
-        {
-            _editingReplacementEntry = null;
-            UpdateCommandPreview();
-            return;
-        }
-
-        var fallback = _editingReplacementEntry is int previous && IsReplacementEntryAvailable(item.SelectorMode, previous, item)
-            ? previous
-            : TryGetFirstAvailableReplacementEntry(item.SelectorMode, out var next) ? next : item.Entry;
-        item.Entry = fallback;
-        _editingReplacementEntry = null;
-        AppendLog(UiText.Current.InvalidReplacementTarget(item.Mode, item.Entry));
         UpdateCommandPreview();
     }
 
     private void OnRemoveReplacementClick(object? sender, RoutedEventArgs e)
     {
+        if (_busy || _publishing)
+            return;
         if (ReplacementQueueGrid.SelectedItem is ReplacementQueueItem item)
         {
             _replacementQueue.Remove(item);
+            if (_loopEditorItem == item) ClearPreview();
             UpdateCommandPreview();
         }
-    }
-
-    private void OnClearReplacementsClick(object? sender, RoutedEventArgs e)
-    {
-        _replacementQueue.Clear();
-        _newEntryRequest = null;
-        _redirectEntryRequest = null;
-        _pendingCueAction = null;
-        UpdateCommandPreview();
-    }
-
-    private async void OnReplacementSelectionChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (!_uiReady || ReplacementQueueGrid.SelectedItem is not ReplacementQueueItem item)
+        else if (ReplacementQueueGrid.SelectedItem is PendingOperationRow row)
         {
-            return;
+            if (row.Cue is { } cue)
+            {
+                _pendingCueActions.Remove(cue);
+                UpdateCommandPreview();
+            }
+            else
+            {
+                ClearPendingChanges();
+            }
         }
-
-        if (!File.Exists(item.AudioPath))
-        {
-            AppendLog(UiText.Current.AudioMissing(item.AudioPath));
-            return;
-        }
-
-        WavPathTextBox.Text = item.AudioPath;
-        await LoadWavInfoAsync(item.AudioPath);
-        SetPlayerSource(item.AudioPath);
-        SavePreferences();
     }
+
+    private async void OnClearReplacementsClick(object? sender, RoutedEventArgs e)
+    {
+        if (!_busy && !_publishing && HasPendingChanges && await ConfirmClearChangesAsync())
+            ClearPendingChanges();
+    }
+
+    private void OnReplacementSelectionChanged(object? sender, SelectionChangedEventArgs e) => UpdateCommandPreview();
 
     private void OnDragOver(object? sender, DragEventArgs e)
     {
-        e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.DragEffects = _busy || _publishing ? DragDropEffects.None
+            : _draggedEntry is not null && e.Data.Contains(EntryDragFormat) && EntryDragRow(e.Source)?.DataContext is AwbEntryViewModel
+                ? DragDropEffects.Move : e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     private async void OnDrop(object? sender, DragEventArgs e)
     {
-        var files = e.Data.GetFiles()?
-            .Select(item => item.TryGetLocalPath())
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Cast<string>()
-            .ToList() ?? [];
-        if (files.Count == 0)
+        if (_busy || _publishing)
+            return;
+        if (_draggedEntry is { } dragged && e.Data.Contains(EntryDragFormat))
         {
+            if (EntryDragRow(e.Source) is { DataContext: AwbEntryViewModel target } targetRow)
+                MoveEntry(dragged, target, e.GetPosition(targetRow).Y >= targetRow.Bounds.Height / 2);
+            e.Handled = true;
+            return;
+        }
+        var files = e.Data.GetFiles()?.Select(item => item.TryGetLocalPath()).OfType<string>().ToArray() ?? [];
+        var bankFiles = files.Where(path => Path.GetExtension(path).Equals(".acb", StringComparison.OrdinalIgnoreCase) ||
+            Path.GetExtension(path).Equals(".awb", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (bankFiles.Length > 0)
+        {
+            var first = bankFiles[0];
+            if (bankFiles.All(file => IsSamePath(Path.ChangeExtension(file, ".acb"), Path.ChangeExtension(first, ".acb"))))
+                await LoadBankPairAsync(first);
+            else
+                ShowStatus(Local("Open one bank at a time.", "Abre un solo banco a la vez."));
+            e.Handled = true;
             return;
         }
 
-        foreach (var path in files)
-        {
-            var extension = Path.GetExtension(path).ToLowerInvariant();
-            if (extension == ".acb")
-            {
-                await LoadBankPairAsync(path);
-                continue;
-            }
-
-            if (extension == ".awb")
-            {
-                await LoadBankPairAsync(path);
-                continue;
-            }
-
-            if (!IsSupportedAudio(path))
-            {
-                continue;
-            }
-
-            WavPathTextBox.Text = path;
-            var selectorMode = SelectorModeComboBox.SelectedIndex == 0 ? "--id" : "--index";
-            var selectedEntry = AwbEntriesGrid.SelectedItem as AwbEntryViewModel;
-            var selectedValue = selectorMode == "--id" ? selectedEntry?.Id : selectedEntry?.Index;
-            var entry = selectedValue is int selected && IsReplacementEntryAvailable(selectorMode, selected)
-                ? selected
-                : -1;
-            if (entry < 0 && !TryGetFirstAvailableReplacementEntry(selectorMode, out entry))
-            {
-                AppendLog(UiText.Current.NoAvailableReplacementEntry);
-                continue;
-            }
-
-            AddReplacementToQueue(path, entry);
-        }
-
-        var selectedAudio = WavPathTextBox.Text?.Trim();
-        if (!string.IsNullOrWhiteSpace(selectedAudio) && File.Exists(selectedAudio))
-        {
-            await LoadWavInfoAsync(selectedAudio);
-            SetPlayerSource(selectedAudio);
-        }
-
-        SavePreferences();
-        UpdateCommandPreview();
+        var audio = files.Where(IsSupportedAudio).ToArray();
+        var source = e.Source as Visual;
+        var row = source as DataGridRow ?? source?.FindAncestorOfType<DataGridRow>();
+        var entry = row?.DataContext as AwbEntryViewModel;
+        if (audio.Length == 1 && entry is not null)
+            await QueueReplacementAsync(entry, audio[0]);
+        else if (audio.Length > 0 && _awbEntries.Count > 0 && CanQueueBankEdit())
+            await AssignDroppedAudioAsync(audio, entry);
+        else if (audio.Length > 0)
+            ShowStatus(Local("Open a bank and choose an entry first.", "Abre un banco y elige una entrada."));
         e.Handled = true;
     }
 
@@ -1233,7 +1290,7 @@ public sealed partial class MainWindow : Window
     {
         ApplyWavLoop();
         LoopModeComboBox.SelectedIndex = _wavLoopStart is null ? 2 : 0;
-        SavePreferences();
+        UpdatePendingLoop();
         UpdateCommandPreview();
     }
 
@@ -1253,7 +1310,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        await PlaySampleRangeAsync(start, end, loops: true);
+        await PlaySampleRangeAsync(start, loops: true);
     }
 
     private void OnLoopNumberChanged(object? sender, NumericUpDownValueChangedEventArgs e)
@@ -1263,9 +1320,11 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (LoopModeComboBox.SelectedIndex == 0)
+            LoopModeComboBox.SelectedIndex = 1;
         NormalizeLoopNumbers();
         UpdateLoopVisuals();
-        SavePreferences();
+        UpdatePendingLoop();
         UpdateCommandPreview();
     }
 
@@ -1281,49 +1340,24 @@ public sealed partial class MainWindow : Window
 
     private async void OnLoopTimelinePointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (_wavSamples <= 0)
-        {
+        if (_busy || _wavSamples <= 0 || !e.GetCurrentPoint(LoopTimeline).Properties.IsLeftButtonPressed)
             return;
-        }
 
         var position = e.GetPosition(LoopTimeline);
         var x = position.X;
         var sample = LoopTimeline.XToSample(x);
-        if (position.Y > PlaybackTimeline.RulerHeight)
-        {
-            _timelineDragMode = TimelineDragMode.None;
-            await PlaySampleRangeAsync(sample, _wavSamples, loops: ShouldLoopPlaybackFrom(sample));
-            return;
-        }
-
-        if (LoopModeComboBox.SelectedIndex == 2)
+        var startDistance = Math.Abs(x - LoopTimeline.SampleToX(CurrentLoopStart()));
+        var endDistance = Math.Abs(x - LoopTimeline.SampleToX(CurrentLoopEnd()));
+        if (HasActiveLoop() && position.Y <= PlaybackTimeline.RulerHeight + 12 && Math.Min(startDistance, endDistance) <= 16)
         {
             LoopModeComboBox.SelectedIndex = 1;
-            var length = Math.Max(1, _wavSamples / 10);
-            var startSample = Math.Clamp(sample, 0, Math.Max(0, _wavSamples - 1));
-            LoopStartBox.Value = startSample;
-            LoopEndBox.Value = Math.Clamp(startSample + length, startSample + 1, _wavSamples);
-            _timelineDragMode = TimelineDragMode.End;
+            _timelineDragMode = startDistance <= endDistance ? TimelineDragMode.Start : TimelineDragMode.End;
             e.Pointer.Capture(LoopTimeline);
-            SavePreferences();
-            return;
-        }
-
-        LoopModeComboBox.SelectedIndex = 1;
-        var start = (int)(LoopStartBox.Value ?? 0);
-        var end = (int)(LoopEndBox.Value ?? _wavSamples);
-        if (Math.Abs(sample - start) <= Math.Abs(sample - end))
-        {
-            LoopStartBox.Value = Math.Clamp(sample, 0, Math.Max(0, end - 1));
-            _timelineDragMode = TimelineDragMode.Start;
         }
         else
         {
-            LoopEndBox.Value = Math.Clamp(sample, Math.Min(_wavSamples, start + 1), _wavSamples);
-            _timelineDragMode = TimelineDragMode.End;
+            await PlaySampleRangeAsync(sample, loops: ShouldLoopPlaybackFrom(sample));
         }
-        e.Pointer.Capture(LoopTimeline);
-        SavePreferences();
     }
 
     private void OnLoopTimelinePointerMoved(object? sender, PointerEventArgs e)
@@ -1344,7 +1378,7 @@ public sealed partial class MainWindow : Window
         {
             LoopEndBox.Value = Math.Clamp(sample, Math.Min(_wavSamples, start + 1), _wavSamples);
         }
-        SavePreferences();
+        UpdatePendingLoop();
     }
 
     private void OnLoopTimelinePointerReleased(object? sender, PointerReleasedEventArgs e)
@@ -1363,17 +1397,8 @@ public sealed partial class MainWindow : Window
         var result = await RunAudioCommandAsync(["wav-info", path]);
         if (result.ExitCode != 0)
         {
-            StopPlayback();
-            _wavSamples = 0;
-            _wavSampleRate = 0;
-            _wavChannels = 0;
-            _wavLoopStart = null;
-            _wavLoopEnd = null;
-            LoopTimeline.Peaks = [];
-            LoopModeComboBox.SelectedIndex = 2;
-            SetLoopEnabled(false);
-            UpdateLoopVisuals();
-            AppendLog(UiText.Current.AudioMetadataMissing);
+            ClearPreview();
+            AppendLog(result.CombinedOutput);
             return;
         }
 
@@ -1396,9 +1421,8 @@ public sealed partial class MainWindow : Window
         LoopEndBox.Maximum = Math.Max(0, _wavSamples);
         LoopStartBox.Value = _wavLoopStart ?? 0;
         LoopEndBox.Value = _wavLoopEnd ?? _wavSamples;
-        _updatingLoopControls = false;
-
         LoopModeComboBox.SelectedIndex = _wavLoopStart is null ? 2 : 0;
+        _updatingLoopControls = false;
         SetLoopEnabled(_wavLoopStart is not null);
         UpdateLoopVisuals();
     }
@@ -1454,10 +1478,8 @@ public sealed partial class MainWindow : Window
     private (int Mode, int Start, int End) CurrentLoopSnapshot()
     {
         var mode = LoopModeComboBox.SelectedIndex;
-        if (mode < 0)
-        {
-            mode = 0;
-        }
+        if (mode < 0 || mode == 0 && _wavLoopStart is null)
+            mode = 2;
 
         return (Math.Min(mode, 2), (int)(LoopStartBox.Value ?? 0), (int)(LoopEndBox.Value ?? 0));
     }
@@ -1470,6 +1492,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        args.Add("--allow-hca-loop-trim");
         if (job.LoopMode == 1)
         {
             args.Add("--loop-start");
@@ -1479,89 +1502,9 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private List<ReplacementJob> BuildReplacementJobs(string singleAudioPath)
-    {
-        if (_replacementQueue.Count == 0)
-        {
-            var loop = CurrentLoopSnapshot();
-            return
-            [
-                new ReplacementJob(
-                    SelectorModeComboBox.SelectedIndex == 0 ? "--id" : "--index",
-                    (int)(EntryNumberBox.Value ?? 0),
-                    singleAudioPath,
-                    loop.Mode,
-                    loop.Start,
-                    loop.End)
-            ];
-        }
-
-        return _replacementQueue
-            .Where(item => File.Exists(item.AudioPath))
-            .Select(item => new ReplacementJob(item.SelectorMode, item.Entry, item.AudioPath, item.LoopMode, item.LoopStart, item.LoopEnd))
-            .ToList();
-    }
-
-    private void AddReplacementToQueue(string audioPath, int entry)
-    {
-        var selectorMode = SelectorModeComboBox.SelectedIndex == 0 ? "--id" : "--index";
-        entry = Math.Max(0, entry);
-        if (!IsReplacementEntryAvailable(selectorMode, entry))
-        {
-            AppendLog(UiText.Current.InvalidReplacementTarget(selectorMode == "--id" ? "ID" : UiText.Current.Index, entry));
-            return;
-        }
-
-        var loop = CurrentLoopSnapshot();
-        _replacementQueue.Add(new ReplacementQueueItem(selectorMode, entry, audioPath, loop.Mode, loop.Start, loop.End));
-        AppendLog(UiText.Current.Queued(Path.GetFileName(audioPath), selectorMode == "--id" ? "ID" : UiText.Current.Index, entry));
-        UpdateCommandPreview();
-    }
-
-    private bool TryGetFirstAvailableReplacementEntry(string selectorMode, out int entry)
-    {
-        entry = 0;
-        if (_awbEntries.Count == 0)
-        {
-            return false;
-        }
-
-        var candidates = selectorMode == "--id"
-            ? _awbEntries.Select(item => item.Id)
-            : _awbEntries.Select(item => item.Index);
-        foreach (var value in candidates.Where(value => IsReplacementEntryAvailable(selectorMode, value)))
-        {
-            entry = value;
-            return true;
-        }
-
-        return false;
-    }
-
-    private bool IsReplacementEntryAvailable(string selectorMode, int entry, ReplacementQueueItem? except = null)
-    {
-        if (!IsReplacementEntryValid(selectorMode, entry))
-        {
-            return false;
-        }
-
-        return !_replacementQueue.Any(item =>
-            !ReferenceEquals(item, except) &&
-            string.Equals(item.SelectorMode, selectorMode, StringComparison.Ordinal) &&
-            item.Entry == entry);
-    }
-
-    private bool IsReplacementEntryValid(string selectorMode, int entry)
-    {
-        if (_awbEntries.Count == 0)
-        {
-            return entry >= 0;
-        }
-
-        return selectorMode == "--id"
-            ? _awbEntries.Any(item => item.Id == entry)
-            : _awbEntries.Any(item => item.Index == entry);
-    }
+    private List<ReplacementJob> BuildReplacementJobs() => _replacementQueue
+        .Select(item => new ReplacementJob(item.Entry, item.AudioPath, item.LoopMode, item.LoopStart, item.LoopEnd))
+        .ToList();
 
     private static bool IsSupportedAudio(string path)
     {
@@ -1574,8 +1517,10 @@ public sealed partial class MainWindow : Window
 
     private string BuildExportPath(string outputDirectory, string sourcePath, string extension)
     {
-        var suffix = UseModSuffixCheckBox.IsChecked == true ? ".mod" : "";
-        return Path.Combine(outputDirectory, $"{Path.GetFileNameWithoutExtension(sourcePath)}{suffix}{extension}");
+        var stem = Path.GetFileNameWithoutExtension(sourcePath);
+        if (_useModSuffix && !stem.EndsWith(".mod", StringComparison.OrdinalIgnoreCase))
+            stem += ".mod";
+        return Path.Combine(outputDirectory, stem + extension);
     }
 
     private async Task<bool> PrepareOverwriteAsync(params string[] paths)
@@ -1590,12 +1535,6 @@ public sealed partial class MainWindow : Window
         {
             AppendLog(UiText.Current.OverwriteCancelled);
             return false;
-        }
-
-        foreach (var path in existing)
-        {
-            File.Delete(path);
-            DeleteExportReportsFor(path);
         }
 
         return true;
@@ -1619,6 +1558,8 @@ public sealed partial class MainWindow : Window
         var cancelButton = new Button
         {
             Content = UiText.Current.Cancel,
+            IsDefault = true,
+            IsCancel = true,
             MinWidth = 110,
             HorizontalAlignment = HorizontalAlignment.Right
         };
@@ -1654,7 +1595,26 @@ public sealed partial class MainWindow : Window
 
     private static bool IsSamePath(string first, string second)
     {
-        return string.Equals(Path.GetFullPath(first), Path.GetFullPath(second), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return string.Equals(ResolveFilePath(first), ResolveFilePath(second), comparison);
+    }
+
+    private static string ResolveFilePath(string path)
+    {
+        var file = new FileInfo(path);
+        if (file.LinkTarget is not null && file.ResolveLinkTarget(true) is { } target)
+            file = new FileInfo(target.FullName);
+        return Path.Combine(ResolveDirectoryPath(file.Directory!), file.Name);
+    }
+
+    private static string ResolveDirectoryPath(DirectoryInfo directory)
+    {
+        if (directory.LinkTarget is not null && directory.ResolveLinkTarget(true) is { } target)
+            return target.FullName;
+        return directory.Parent is { } parent
+            ? Path.Combine(ResolveDirectoryPath(parent), directory.Name)
+            : directory.FullName;
     }
 
     private static void DeleteIntermediateFiles(IEnumerable<string> paths)
@@ -1682,92 +1642,38 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool ValidateInputs(out string acbPath, out string awbPath, out string wavPath, out string outputDirectory)
+    private bool ValidateInputs(out string acbPath, out string awbPath)
     {
-        acbPath = _acbPath.Trim();
-        awbPath = _awbPath.Trim();
-        wavPath = WavPathTextBox.Text?.Trim() ?? "";
-        outputDirectory = OutputDirectoryTextBox.Text?.Trim() ?? "";
-
+        acbPath = _acbPath;
+        awbPath = _awbPath;
         foreach (var path in new[] { acbPath, awbPath })
         {
             if (!File.Exists(path))
             {
-                AppendLog(UiText.Current.FileMissing(path));
+                ShowStatus(UiText.Current.FileMissing(path));
                 return false;
             }
         }
 
-        if (_replacementQueue.Count == 0 && !File.Exists(wavPath))
+        foreach (var path in _replacementQueue.Select(item => item.AudioPath)
+            .Concat(new[] { _newEntryRequest?.AudioPath, _redirectEntryRequest?.AudioPath }.OfType<string>()))
         {
-            AppendLog(UiText.Current.FileMissing(wavPath));
-            return false;
-        }
-
-        foreach (var item in _replacementQueue)
-        {
-            if (!File.Exists(item.AudioPath))
+            if (!File.Exists(path))
             {
-                AppendLog(UiText.Current.QueuedFileMissing(item.AudioPath));
+                ShowStatus(UiText.Current.QueuedFileMissing(path));
                 return false;
             }
         }
 
-        if (string.IsNullOrWhiteSpace(outputDirectory))
+        foreach (var job in BuildReplacementJobs())
         {
-            AppendLog(UiText.Current.SelectOutputFolder);
-            return false;
-        }
-
-        if (_replacementQueue.Count == 0 && LoopModeComboBox.SelectedIndex == 1)
-        {
-            var start = (int)(LoopStartBox.Value ?? 0);
-            var end = (int)(LoopEndBox.Value ?? 0);
-            if (_wavSamples <= 0 || start < 0 || end <= start || end > _wavSamples)
+            if (job.LoopMode == 1 && (job.LoopStart < 0 || job.LoopEnd <= job.LoopStart))
             {
-                AppendLog(UiText.Current.InvalidLoopRange);
+                ShowStatus(UiText.Current.InvalidLoopRangeForEntry(UiText.Current.Id, job.Entry));
                 return false;
             }
         }
-        else
-        {
-            foreach (var item in _replacementQueue.Where(static item => item.LoopMode == 1))
-            {
-                if (item.LoopStart < 0 || item.LoopEnd <= item.LoopStart)
-                {
-                    AppendLog(UiText.Current.InvalidLoopRangeForEntry(item.SelectorMode == "--id" ? "ID" : UiText.Current.Index, item.Entry));
-                    return false;
-                }
-            }
-        }
 
-        return true;
-    }
-
-    private bool TryResolvePatchAwbId(out int awbId)
-    {
-        var selectorMode = SelectorModeComboBox.SelectedIndex == 0 ? "--id" : "--index";
-        var loop = CurrentLoopSnapshot();
-        return TryResolvePatchAwbId(new ReplacementJob(selectorMode, (int)(EntryNumberBox.Value ?? 0), "", loop.Mode, loop.Start, loop.End), out awbId);
-    }
-
-    private bool TryResolvePatchAwbId(ReplacementJob job, out int awbId)
-    {
-        if (job.SelectorMode == "--id")
-        {
-            awbId = job.Entry;
-            return true;
-        }
-
-        var entry = _awbEntries.FirstOrDefault(item => item.Index == job.Entry);
-        if (entry is null)
-        {
-            awbId = -1;
-            AppendLog(UiText.Current.ReadEntriesBeforeIndexPatch);
-            return false;
-        }
-
-        awbId = entry.Id;
         return true;
     }
 
@@ -1794,20 +1700,26 @@ public sealed partial class MainWindow : Window
         var end = LoopModeComboBox.SelectedIndex == 2 ? 0 : (int)(LoopEndBox.Value ?? _wavSamples);
 
         LoopTimeline.TotalSamples = _wavSamples;
+        LoopTimeline.SampleRate = _useTimeUnits ? _wavSampleRate : 0;
+        UpdateLoopTimeFields();
         LoopTimeline.LoopStart = start;
         LoopTimeline.LoopEnd = end;
-        LoopTimeline.HasLoop = LoopModeComboBox.SelectedIndex != 2 && _wavSamples > 0 && end > start;
+        LoopTimeline.HasLoop = HasActiveLoop();
+        PreviewLoopButton.IsEnabled = LoopTimeline.HasLoop;
+        UseWavLoopButton.IsEnabled = _wavLoopStart is not null;
         UpdatePlaybackVisuals();
-        LoopSummaryTextBlock.IsVisible = _wavSamples > 0;
+        LoopSummaryTextBlock.IsVisible = _showAudioMetadata && _wavSamples > 0;
         LoopSummaryTextBlock.Text = _wavSamples > 0
-            ? UiText.Current.AudioSummary(_wavSamples, FormatSeconds(_wavSamples), DescribeLoop())
+            ? Local($"{FormatSeconds(_wavSamples)} · {_wavSampleRate:N0} Hz · {_wavChannels} ch",
+                $"{FormatSeconds(_wavSamples)} · {_wavSampleRate:N0} Hz · {_wavChannels} {(_wavChannels == 1 ? "canal" : "canales")}")
             : "";
     }
 
     private void SetLoopEnabled(bool enabled)
     {
+        LoopModeComboBox.IsEnabled = _wavSamples > 0;
         LoopStartBox.IsEnabled = enabled;
-        LoopEndBox.IsEnabled = enabled;
+        LoopEndBox.IsEnabled = LoopStartTime.IsEnabled = LoopEndTime.IsEnabled = enabled;
         LoopTimeline.Opacity = _wavSamples > 0 ? 1 : 0.45;
     }
 
@@ -1823,154 +1735,55 @@ public sealed partial class MainWindow : Window
         PlaybackButton.Content = "▶";
     }
 
-    private async Task StartPlaybackAsync()
+    private Task StartPlaybackAsync() => PlaySampleRangeAsync(0, loops: HasActiveLoop());
+
+    private async Task PlaySampleRangeAsync(int startSample, bool loops)
     {
-        if (string.IsNullOrWhiteSpace(_playerSourcePath) || !File.Exists(_playerSourcePath))
-        {
+        if (_playerSourcePath is not { } source || !File.Exists(source) || _wavSamples <= 0 || _wavSampleRate <= 0)
             return;
-        }
 
-        if (HasActiveLoop())
-        {
-            var plan = AudioPlaybackPlanner.Create(
-                _playerSourcePath,
-                _wavSamples,
-                _wavSampleRate,
-                0,
-                CurrentLoopStart(),
-                CurrentLoopEnd(),
-                loopEnabled: true);
-            if (TryStartSoundFlowPlayback(plan, out _))
-            {
-                BeginPlayback(plan.PlayStartSample, plan.LoopEndSample ?? _wavSamples, loops: true);
-                return;
-            }
-
-            await PlaySampleRangeAsync(0, CurrentLoopEnd(), loops: true);
-            return;
-        }
-
-        StartPlayback(_playerSourcePath, 0, _wavSamples, loops: false);
-    }
-
-    private async Task PlaySampleRangeAsync(int startSample, int endSample, bool loops)
-    {
-        if (string.IsNullOrWhiteSpace(_playerSourcePath) || !File.Exists(_playerSourcePath))
-        {
-            return;
-        }
-
-        if (_wavSamples <= 0 || _wavSampleRate <= 0)
-        {
-            await StartPlaybackAsync();
-            return;
-        }
-
-        startSample = Math.Clamp(startSample, 0, Math.Max(0, _wavSamples - 1));
-        endSample = Math.Clamp(endSample, startSample + 1, _wavSamples);
+        startSample = Math.Clamp(startSample, 0, _wavSamples - 1);
+        var endSample = loops ? CurrentLoopEnd() : _wavSamples;
         StopPlayback();
-        var clipDirectory = Path.Combine(_dataRoot, "work", "playback");
-        var clipPath = Path.Combine(clipDirectory, "preview_range.wav");
-        if (loops && HasActiveLoop())
+        var request = _playbackRequest;
+        var plan = AudioPlaybackPlanner.Create(source, _wavSamples, _wavSampleRate, startSample,
+            CurrentLoopStart(), CurrentLoopEnd(), loopEnabled: loops);
+        if (TryStartSoundFlowPlayback(plan, out _))
         {
-            var plan = AudioPlaybackPlanner.Create(
-                _playerSourcePath,
-                _wavSamples,
-                _wavSampleRate,
-                startSample,
-                CurrentLoopStart(),
-                CurrentLoopEnd(),
-                loopEnabled: true);
-            if (TryStartSoundFlowPlayback(plan, out _))
-            {
-                BeginPlayback(plan.PlayStartSample, plan.LoopEndSample ?? _wavSamples, loops: true);
-                return;
-            }
-
-            clipPath = Path.Combine(clipDirectory, "preview_loop.wav");
-            var loopResult = await RunAudioCommandAsync([
-                "loop-audio",
-                _playerSourcePath,
-                "--output",
-                clipPath,
-                "--play-start",
-                startSample.ToString(CultureInfo.InvariantCulture),
-                "--loop-start",
-                CurrentLoopStart().ToString(CultureInfo.InvariantCulture),
-                "--loop-end",
-                CurrentLoopEnd().ToString(CultureInfo.InvariantCulture),
-                "--sample-rate",
-                _wavSampleRate.ToString(CultureInfo.InvariantCulture)
-            ]);
-            if (loopResult.ExitCode != 0)
-            {
-                AppendLog(loopResult.CombinedOutput);
-                return;
-            }
-
-            var loopClip = JsonSerializer.Deserialize<PlaybackClipReport>(loopResult.Stdout, JsonOptions());
-            StartPlayback(clipPath, startSample, CurrentLoopEnd(), loops: true, durationSamples: loopClip?.SampleCount, useSoundFlowLoop: false);
+            _playbackDurationSamples = endSample - startSample;
+            BeginPlayback(plan.PlayStartSample, endSample, loops);
             return;
         }
 
-        var result = await RunAudioCommandAsync([
-            "clip-audio",
-            _playerSourcePath,
-            "--output",
-            clipPath,
-            "--start-sample",
-            startSample.ToString(CultureInfo.InvariantCulture),
-            "--end-sample",
-            endSample.ToString(CultureInfo.InvariantCulture),
-            "--sample-rate",
-            _wavSampleRate.ToString(CultureInfo.InvariantCulture)
-        ]);
+        var clipPath = Path.Combine(_dataRoot, "work", _playbackSession, $"{request}.wav");
+        var args = loops
+            ? new List<string> { "loop-audio", source, "--output", clipPath,
+                "--play-start", startSample.ToString(CultureInfo.InvariantCulture),
+                "--loop-start", CurrentLoopStart().ToString(CultureInfo.InvariantCulture),
+                "--loop-end", endSample.ToString(CultureInfo.InvariantCulture) }
+            : new List<string> { "clip-audio", source, "--output", clipPath,
+                "--start-sample", startSample.ToString(CultureInfo.InvariantCulture),
+                "--end-sample", endSample.ToString(CultureInfo.InvariantCulture) };
+        args.AddRange(["--sample-rate", _wavSampleRate.ToString(CultureInfo.InvariantCulture)]);
+        var result = await RunAudioCommandAsync(args);
+        if (_playbackRequest != request)
+            return;
         if (result.ExitCode != 0)
         {
             AppendLog(result.CombinedOutput);
+            ShowStatus(Local("Could not play audio. See the log.", "No se pudo reproducir el audio. Consulta el registro."));
             return;
         }
 
-        StartPlayback(clipPath, startSample, endSample, loops);
-    }
-
-    private void StartPlayback(string path, int baseSample, int endSample, bool loops, int? durationSamples = null, bool useSoundFlowLoop = true)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            return;
-        }
-
-        StopPlayback();
-        _playbackBaseSample = Math.Clamp(baseSample, 0, Math.Max(0, _wavSamples));
-        _playbackEndSample = Math.Clamp(endSample <= baseSample ? _wavSamples : endSample, _playbackBaseSample, Math.Max(_playbackBaseSample, _wavSamples));
-        _playbackDurationSamples = Math.Max(0, durationSamples ?? (_playbackEndSample - _playbackBaseSample));
-        _playbackLoops = loops && HasActiveLoop();
-        var plan = AudioPlaybackPlanner.Create(
-            path,
-            _wavSamples,
-            _wavSampleRate,
-            _playbackBaseSample,
-            CurrentLoopStart(),
-            CurrentLoopEnd(),
-            loopEnabled: _playbackLoops && useSoundFlowLoop);
-        if (TryStartSoundFlowPlayback(plan, out _))
-        {
-            BeginPlayback(_playbackBaseSample, _playbackEndSample, _playbackLoops);
-            return;
-        }
-
-        if (!TryStartProcessPlayback(path, out var error))
-        {
-            if (!string.IsNullOrWhiteSpace(error))
-            {
-                AppendLog(error);
-            }
-            OpenWithSystemPlayer(path);
-            return;
-        }
-
-        BeginPlayback(_playbackBaseSample, _playbackEndSample, _playbackLoops);
+        var clipInfo = JsonSerializer.Deserialize<PlaybackClipReport>(result.Stdout, JsonOptions());
+        _playbackDurationSamples = clipInfo?.SampleCount ?? (endSample - startSample);
+        // The fallback clip starts at zero; the timeline still uses the source position.
+        var clip = AudioPlaybackPlanner.Create(clipPath, _playbackDurationSamples, _wavSampleRate, 0, 0,
+            _playbackDurationSamples, loopEnabled: false);
+        if (TryStartSoundFlowPlayback(clip, out _) || TryStartProcessPlayback(clipPath, out _))
+            BeginPlayback(startSample, endSample, loops);
+        else
+            OpenWithSystemPlayer(clipPath);
     }
 
     private void BeginPlayback(int baseSample, int endSample, bool loops)
@@ -1980,7 +1793,7 @@ public sealed partial class MainWindow : Window
         _playbackLoops = loops;
         _playbackOffset = TimeSpan.Zero;
         _playbackStartedAt = DateTime.UtcNow;
-        PlaybackButton.Content = "⏸";
+        PlaybackButton.Content = "■";
         _playbackTimer.Start();
     }
 
@@ -2033,6 +1846,7 @@ public sealed partial class MainWindow : Window
 
     private void StopPlayback()
     {
+        _playbackRequest++;
         _playbackTimer.Stop();
         _soundFlowPlayer.Stop();
         if (_playbackProcess is not null)
@@ -2144,7 +1958,9 @@ public sealed partial class MainWindow : Window
 
     private bool HasActiveLoop()
     {
-        return LoopModeComboBox.SelectedIndex != 2 && _wavSamples > 0 && CurrentLoopEnd() > CurrentLoopStart();
+        var mode = LoopModeComboBox.SelectedIndex;
+        return (mode == 1 || mode == 0 && _wavLoopStart is not null) &&
+            _wavSamples > 0 && CurrentLoopEnd() > CurrentLoopStart();
     }
 
     private bool ShouldLoopPlaybackFrom(int sample)
@@ -2181,26 +1997,73 @@ public sealed partial class MainWindow : Window
 
     private void UpdateCommandPreview()
     {
-        if (!_uiReady || SelectorModeComboBox is null || EntryNumberBox is null || CommandPreviewTextBlock is null)
-        {
+        if (!_uiReady)
             return;
-        }
 
-        var selectorMode = SelectorModeComboBox.SelectedIndex == 0 ? "--id" : "--index";
-        var selectorValue = ((int)(EntryNumberBox.Value ?? 0)).ToString();
-        var patchIdText = SelectorModeComboBox.SelectedIndex == 0
-            ? selectorValue
-            : _awbEntries.FirstOrDefault(item => item.Index == (int)(EntryNumberBox.Value ?? 0))?.Id.ToString() ?? "?";
-        var count = _replacementQueue.Count == 0 ? 1 : _replacementQueue.Count;
-        CommandPreviewTextBlock.Text = count == 1
-            ? _redirectEntryRequest is not null
-                ? UiText.Current.RedirectPreview(_redirectEntryRequest.CueName)
-                : _newEntryRequest is not null
-                    ? UiText.Current.NewEntryPreview(_newEntryRequest.CueName)
-                    : _pendingCueAction is not null
-                        ? UiText.Current.CueActionPreview(_pendingCueAction.Kind, _pendingCueAction.OldName)
-                        : UiText.Current.SingleReplacementPreview(selectorMode == "--id" ? "ID" : UiText.Current.Index, selectorValue, patchIdText)
-            : UiText.Current.BatchReplacementPreview(count);
+        UpdatePendingRows();
+        var count = _replacementQueue.Count + _pendingCueActions.Count + (HasSpecialChange ? 1 : 0);
+        ReplacementQueueGrid.IsVisible = RemoveChangeButton.IsVisible = count > 0;
+        CommandPreviewTextBlock.IsVisible = count == 0;
+        ChangesHeading.Text = count == 0
+            ? Local("Pending changes", "Cambios pendientes")
+            : Local($"Pending changes ({count})", $"Cambios pendientes ({count})");
+        CommandPreviewTextBlock.Text = count switch
+        {
+            0 => Local("No changes", "Sin cambios"),
+            1 => Local("1 change", "1 cambio"),
+            _ => Local($"{count} changes", $"{count} cambios")
+        };
+        var bankOpen = _bankLoaded;
+        OpenBankButton.IsVisible = !bankOpen;
+        var enabled = !_busy && !_publishing && bankOpen;
+        var selectedCount = AwbEntriesGrid.SelectedItems.Count;
+        var entry = AwbEntriesGrid.SelectedItem as AwbEntryViewModel;
+        SaveBankMenuItem.IsEnabled = enabled && HasPendingChanges;
+        ExportEntriesMenuItem.IsEnabled = ContextExportEntriesItem.IsEnabled = enabled && selectedCount > 0;
+        ExportEntriesMenuItem.Header = ContextExportEntriesItem.Header = selectedCount > 1
+            ? Local($"Export {selectedCount} entries as WAV…", $"Exportar {selectedCount} entradas como WAV…")
+            : Local("Export selection as WAV…", "Exportar selección como WAV…");
+        AddEntryMenuItem.IsEnabled = enabled && selectedCount == 1;
+        RenameEntryMenuItem.IsEnabled = ContextRenameItem.IsEnabled =
+            DeleteEntryMenuItem.IsEnabled = ContextDeleteItem.IsEnabled = enabled && selectedCount == 1;
+        SubstituteMenuItem.IsEnabled = ContextSubstituteItem.IsEnabled = enabled && selectedCount == 1;
+        RemoveChangeButton.IsEnabled = RemoveReplacementMenuItem.IsEnabled =
+            enabled && ReplacementQueueGrid.SelectedItem is not null;
+        ClearReplacementsMenuItem.IsEnabled = enabled && HasPendingChanges;
+        PlaybackButton.IsEnabled = enabled && (entry is not null || _playerSourcePath is not null);
+        var substitution = _loopEditorItem is not null;
+        OriginalButton.Classes.Set("source-active", !substitution);
+        ReplacementButton.Classes.Set("source-active", substitution);
+        OriginalButton.IsEnabled = enabled && substitution;
+        ReplacementButton.IsEnabled = enabled && !substitution && entry is not null &&
+            _replacementQueue.Any(item => item.Entry == entry.Id);
+        EntrySearchBox.IsEnabled = enabled;
+        OpenBankButton.IsEnabled = !_busy && !_publishing;
+        OpenBankMenuItem.IsEnabled = !_publishing;
+    }
+
+    private void UpdatePendingRows()
+    {
+        IEnumerable<object> rows = _replacementQueue.Cast<object>().Concat(_pendingCueActions.Select(cue =>
+            new PendingOperationRow(cue.Kind == "rename" ? Local("Rename", "Renombrado") : Local("Deletion", "Eliminación"),
+                cue.AwbId, _awbEntries.FirstOrDefault(entry => entry.Id == cue.AwbId)?.PrimaryCue ?? cue.OldName,
+                cue.NewName ?? Path.GetFileName(_acbPath), "", cue)));
+
+        if (_newEntryRequest is { } add)
+            rows = rows.Append(new PendingOperationRow(Local("Creation", "Creación"), null, add.CueName,
+                Path.GetFileName(add.AudioPath), add.AudioPath, null));
+        else if (_redirectEntryRequest is { } redirect)
+            rows = rows.Append(new PendingOperationRow(Local("Replacement", "Sustitución"),
+                _awbEntries.FirstOrDefault(entry => entry.CueNames.Contains(redirect.CueName))?.Id, redirect.CueName,
+                Path.GetFileName(redirect.AudioPath), redirect.AudioPath, null));
+        var pending = rows.ToArray();
+        if (ReplacementQueueGrid.ItemsSource is object[] current && current.SequenceEqual(pending))
+            return;
+
+        var selected = ReplacementQueueGrid.SelectedItem;
+        ReplacementQueueGrid.ItemsSource = pending;
+        if (selected is not null && pending.Contains(selected))
+            ReplacementQueueGrid.SelectedItem = selected;
     }
 
     private async Task<string?> PickFileAsync(string title, IReadOnlyList<FilePickerFileType> filters)
@@ -2225,155 +2088,115 @@ public sealed partial class MainWindow : Window
         return path;
     }
 
-    private async Task<string?> PickOutputDirectoryAsync()
+    private static Window CreateOptionsDialog(string title, StackPanel content, Button accept, string cancelLabel)
     {
-        var start = OutputDirectoryTextBox.Text?.Trim();
-        return await PickDirectoryAsync(UiText.Current.PickExportFolderTitle, start);
+        var cancel = new Button { Content = cancelLabel, IsCancel = true };
+        content.Margin = new Thickness(18);
+        content.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+            Margin = new Thickness(0, 8, 0, 0),
+            Children = { cancel, accept }
+        });
+        var dialog = new Window
+        {
+            Title = title, Width = 500, SizeToContent = SizeToContent.Height, CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = content
+        };
+        cancel.Click += (_, _) => dialog.Close(false);
+        return dialog;
     }
 
-    private async Task<string?> PickDirectoryAsync(string title, string? start)
+    private static async Task<string?> PickDirectoryAsync(string title, string? start, IStorageProvider provider)
     {
         var options = new FolderPickerOpenOptions { Title = title, AllowMultiple = false };
-        if (!string.IsNullOrWhiteSpace(start) && Directory.Exists(start) && await StorageProvider.TryGetFolderFromPathAsync(start) is { } folder)
+        if (!string.IsNullOrWhiteSpace(start) && Directory.Exists(start) && await provider.TryGetFolderFromPathAsync(start) is { } folder)
         {
             options.SuggestedStartLocation = folder;
         }
-        var folders = await StorageProvider.OpenFolderPickerAsync(options);
+        var folders = await provider.OpenFolderPickerAsync(options);
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
     }
 
     private async Task LoadBankPairAsync(string path)
     {
-        var extension = Path.GetExtension(path).ToLowerInvariant();
-        if (extension != ".acb" && extension != ".awb")
-        {
+        if (_busy || _publishing)
             return;
-        }
-
-        var previousBank = CurrentBankKey();
-        if (extension == ".acb")
-        {
-            _acbPath = path;
-            _awbPath = Path.ChangeExtension(path, ".awb");
-        }
-        else
-        {
-            _awbPath = path;
-            _acbPath = Path.ChangeExtension(path, ".acb");
-        }
-
-        ClearBankStateIfChanged(previousBank);
-        SavePreferences();
-        UpdateCommandPreview();
-
-        if (File.Exists(_acbPath) && File.Exists(_awbPath))
-        {
-            await InspectAwbAsync();
-        }
-        else
-        {
-            AppendLog(UiText.Current.BankPairMissing);
-        }
-    }
-
-    private string CurrentBankKey()
-    {
-        var acb = NormalizeBankPath(_acbPath);
-        var awb = NormalizeBankPath(_awbPath);
-        return $"{acb}|{awb}";
-    }
-
-    private static string NormalizeBankPath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return string.Empty;
-        }
-
-        try
-        {
-            return Path.GetFullPath(path.Trim());
-        }
-        catch
-        {
-            return path.Trim();
-        }
-    }
-
-    private void ClearBankStateIfChanged(string previousBank)
-    {
-        if (string.Equals(previousBank, CurrentBankKey(), StringComparison.OrdinalIgnoreCase))
-        {
+        var extension = Path.GetExtension(path);
+        if (!extension.Equals(".acb", StringComparison.OrdinalIgnoreCase) &&
+            !extension.Equals(".awb", StringComparison.OrdinalIgnoreCase))
             return;
+        var isAcb = extension.Equals(".acb", StringComparison.OrdinalIgnoreCase);
+        var acb = isAcb ? path : FindBankCompanion(path, ".acb");
+        var awb = isAcb ? FindBankCompanion(path, ".awb") : path;
+        if (!File.Exists(acb) || !File.Exists(awb))
+        {
+            var missing = !File.Exists(acb) ? ".acb" : ".awb";
+            ShowStatus(Local($"Missing companion {missing} file.", $"Falta el archivo {missing} del banco."));
+            var companion = await PickFileAsync(Local($"Locate the companion {missing} file", $"Localizar el archivo {missing}"),
+                [new FilePickerFileType(missing.ToUpperInvariant()) { Patterns = ["*" + missing] }]);
+            if (companion is null) return;
+            if (missing == ".acb") acb = companion;
+            else awb = companion;
         }
+        await OpenBankAsync(acb, awb);
+    }
 
-        var hadQueuedReplacements = _replacementQueue.Count > 0;
-        var hadAwbEntries = _awbEntries.Count > 0;
-        _replacementQueue.Clear();
+    private static string FindBankCompanion(string path, string extension)
+    {
+        var companion = Path.ChangeExtension(path, extension);
+        if (File.Exists(companion) || !Directory.Exists(Path.GetDirectoryName(path)))
+            return companion;
+        return Directory.EnumerateFiles(Path.GetDirectoryName(path)!)
+            .FirstOrDefault(file => string.Equals(Path.GetFileName(file), Path.GetFileName(companion), StringComparison.OrdinalIgnoreCase))
+            ?? companion;
+    }
+
+    private async Task OpenBankAsync(string acb, string awb)
+    {
+        var entries = await ReadBankEntriesAsync(acb, awb);
+        if (entries is null || !await ConfirmLeaveBankAsync())
+            return;
+
+        _sourceAcbPath = acb;
+        _sourceAwbPath = awb;
+        SetOpenBank(acb, awb, entries, null);
+        ShowStatus("");
+    }
+
+    private void SetOpenBank(string acb, string awb, AwbEntryViewModel[] entries, int? selectedId)
+    {
+        ClearPreview();
+        _acbPath = acb;
+        _awbPath = awb;
+        _bankLoaded = true;
         _awbEntries.Clear();
-        ReplacementQueueGrid.SelectedItem = null;
+        _awbEntries.AddRange(entries);
+        ApplySavedRowOrder();
         AwbEntriesGrid.SelectedItem = null;
-        UpdateSelectedEntryDetails(null);
-        if (hadQueuedReplacements || hadAwbEntries)
-        {
-            AppendLog(UiText.Current.BankListsClearedForBankChange);
-        }
-    }
-
-    private void UpdateSelectedEntryDetails(AwbEntryViewModel? entry)
-    {
-        if (!_uiReady || SelectedEntryTextBlock is null)
-        {
-            return;
-        }
-
-        SelectedEntryDetails.IsVisible = entry is not null;
-        SelectedEntryTextBlock.Text = entry is null
-            ? ""
-            : UiText.Current.EntryCueDetails(entry.Id, entry.Index, entry.CueDetails);
+        EntrySearchBox.Text = "";
+        FilterEntries();
+        AwbEntriesGrid.SelectedItem = _awbEntries.FirstOrDefault(entry => entry.Id == selectedId);
+        SavePreferences();
     }
 
     private async Task RestorePreviousSessionAsync()
     {
         if (File.Exists(_acbPath) && File.Exists(_awbPath))
         {
-            await InspectAwbAsync();
-        }
-
-        await RestoreSelectedAudioAsync();
-    }
-
-    private async Task RestoreSelectedAudioAsync()
-    {
-        var path = WavPathTextBox.Text?.Trim();
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            return;
-        }
-
-        var loopModeIndex = Math.Clamp(LoopModeComboBox.SelectedIndex, 0, 2);
-        var loopStart = (int)(LoopStartBox.Value ?? 0);
-        var loopEnd = (int)(LoopEndBox.Value ?? 0);
-        try
-        {
-            _loadingPreferences = true;
-            await LoadWavInfoAsync(path);
-            if (_wavSamples > 0)
+            var entries = await ReadBankEntriesAsync(_acbPath, _awbPath);
+            if (entries is not null)
             {
-                LoopModeComboBox.SelectedIndex = loopModeIndex;
-                if (loopModeIndex == 1)
-                {
-                    LoopStartBox.Value = Math.Clamp(loopStart, 0, Math.Max(0, _wavSamples - 1));
-                    LoopEndBox.Value = Math.Clamp(loopEnd, Math.Min(_wavSamples, loopStart + 1), _wavSamples);
-                }
-                SetLoopEnabled(loopModeIndex == 1 || loopModeIndex == 0 && _wavLoopStart is not null);
-                UpdateLoopVisuals();
-                SetPlayerSource(path);
+                var selected = entries.FirstOrDefault(entry =>
+                    (_selectorModeIndex == 0 ? entry.Id : entry.Index) == _restoredEntryNumber);
+                SetOpenBank(_acbPath, _awbPath, entries, selected?.Id);
             }
         }
-        finally
+        else if (File.Exists(_acbPath) || File.Exists(_awbPath))
         {
-            _loadingPreferences = false;
+            ShowStatus(UiText.Current.BankPairMissing);
         }
     }
 
@@ -2396,7 +2219,8 @@ public sealed partial class MainWindow : Window
 
             _acbPath = preferences.AcbPath ?? "";
             _awbPath = preferences.AwbPath ?? "";
-            WavPathTextBox.Text = preferences.AudioPath ?? "";
+            _sourceAcbPath = string.IsNullOrWhiteSpace(preferences.SourceAcbPath) ? _acbPath : preferences.SourceAcbPath;
+            _sourceAwbPath = string.IsNullOrWhiteSpace(preferences.SourceAwbPath) ? _awbPath : preferences.SourceAwbPath;
             OutputDirectoryTextBox.Text = string.IsNullOrWhiteSpace(preferences.OutputDirectory)
                 ? Path.Combine(_dataRoot, "work")
                 : preferences.OutputDirectory;
@@ -2407,17 +2231,24 @@ public sealed partial class MainWindow : Window
                 ? preferences.OutputDirectory ?? ""
                 : preferences.LastEntryExportDirectory;
             var language = preferences.Language == "es" ? "es" : "en";
-            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
-            LanguageComboBox.SelectedIndex = language == "es" ? 1 : 0;
-            SelectorModeComboBox.SelectedIndex = Math.Clamp(preferences.SelectorModeIndex, 0, 1);
-            EntryNumberBox.Value = Math.Clamp(preferences.EntryNumber, 0, 999999);
-            LoopModeComboBox.SelectedIndex = Math.Clamp(preferences.LoopModeIndex, 0, 2);
-            LoopStartBox.Value = Math.Max(0, preferences.LoopStart);
-            LoopEndBox.Value = Math.Max(0, preferences.LoopEnd);
-            KeepHcaCheckBox.IsChecked = preferences.KeepHca;
-            KeepReportsCheckBox.IsChecked = preferences.KeepReports;
-            UseModSuffixCheckBox.IsChecked = preferences.UseModSuffix;
-            _savedAwbColumnWidths = preferences.AwbColumnWidths ?? [];
+            UiText.LanguageCode = language;
+            _selectorModeIndex = Math.Clamp(preferences.SelectorModeIndex, 0, 1);
+            _useTimeUnits = preferences.UseTimeUnits;
+            _showAudioMetadata = preferences.ShowAudioMetadata;
+            _entryColumns = preferences.EntryColumns is { Length: 5 } columns && columns.Any(value => value)
+                ? columns : [true, true, false, preferences.ShowAudioType, true];
+            if (TryReadPaletteColor(preferences.PaletteColor, out _)) _paletteColor = preferences.PaletteColor!;
+            _rowOrders = preferences.RowOrders ?? new(StringComparer.Ordinal);
+            _savedColumnOrder = preferences.ColumnOrder ?? [];
+            _restoredEntryNumber = preferences.EntryNumber;
+            _keepHca = preferences.KeepHca;
+            _keepReports = preferences.KeepReports;
+            _useModSuffix = preferences.UseModSuffix;
+            _savedAwbColumnWidths = preferences.AwbColumnWidths is { Count: 6 } previous
+                ? [previous[_selectorModeIndex == 0 ? 1 : 0], previous[4], previous[2], previous[3]]
+                : preferences.AwbColumnWidths ?? [];
+            if (_savedAwbColumnWidths is { Count: 4 } widths)
+                _savedAwbColumnWidths = [widths[0], widths[1], 100, widths[2], widths[3]];
             _savedQueueColumnWidths = preferences.QueueColumnWidths ?? [];
         }
         catch (Exception ex)
@@ -2443,19 +2274,25 @@ public sealed partial class MainWindow : Window
             {
                 AcbPath = _acbPath.Trim(),
                 AwbPath = _awbPath.Trim(),
-                AudioPath = WavPathTextBox.Text?.Trim() ?? "",
+                SourceAcbPath = _sourceAcbPath,
+                SourceAwbPath = _sourceAwbPath,
                 OutputDirectory = OutputDirectoryTextBox.Text?.Trim() ?? "",
                 LastSourceDirectory = _lastSourceDirectory,
                 LastEntryExportDirectory = _lastEntryExportDirectory,
-                Language = LanguageComboBox.SelectedIndex == 1 ? "es" : "en",
-                SelectorModeIndex = Math.Clamp(SelectorModeComboBox.SelectedIndex, 0, 1),
-                EntryNumber = (int)(EntryNumberBox.Value ?? 0),
-                LoopModeIndex = Math.Clamp(LoopModeComboBox.SelectedIndex, 0, 2),
-                LoopStart = (int)(LoopStartBox.Value ?? 0),
-                LoopEnd = (int)(LoopEndBox.Value ?? 0),
-                KeepHca = KeepHcaCheckBox.IsChecked == true,
-                KeepReports = KeepReportsCheckBox.IsChecked == true,
-                UseModSuffix = UseModSuffixCheckBox.IsChecked == true,
+                Language = UiText.LanguageCode,
+                ShowAudioType = _entryColumns[3],
+                EntryColumns = _entryColumns,
+                UseTimeUnits = _useTimeUnits,
+                ShowAudioMetadata = _showAudioMetadata,
+                PaletteColor = _paletteColor,
+                RowOrders = _rowOrders,
+                ColumnOrder = AwbEntriesGrid.Columns.Select(column => column.DisplayIndex).ToArray(),
+                SelectorModeIndex = Math.Clamp(_selectorModeIndex, 0, 1),
+                EntryNumber = AwbEntriesGrid.SelectedItem is AwbEntryViewModel selected
+                    ? (_selectorModeIndex == 0 ? selected.Id : selected.Index) : -1,
+                KeepHca = _keepHca,
+                KeepReports = _keepReports,
+                UseModSuffix = _useModSuffix,
                 AwbColumnWidths = ReadColumnWidths(AwbEntriesGrid),
                 QueueColumnWidths = ReadColumnWidths(ReplacementQueueGrid)
             };
@@ -2486,6 +2323,7 @@ public sealed partial class MainWindow : Window
     private void RestoreColumnWidths()
     {
         ApplyColumnWidths(AwbEntriesGrid.Columns, _savedAwbColumnWidths);
+        RestoreDisplayOrder();
         ApplyColumnWidths(ReplacementQueueGrid.Columns, _savedQueueColumnWidths);
     }
 
@@ -2505,28 +2343,22 @@ public sealed partial class MainWindow : Window
         return grid.Columns.Select(column => column.Width.IsAbsolute ? column.Width.Value : 0).ToList();
     }
 
-    private void OnPreferenceChanged(object? sender, RoutedEventArgs e)
-    {
-        SavePreferences();
-        UpdateCommandPreview();
-    }
-
     private async Task RunBusyAsync(Func<Task> action)
     {
-        BrowseBankButton.IsEnabled = false;
-        ExecuteButton.IsEnabled = false;
-        PreviewEntryButton.IsEnabled = false;
-        ExportEntriesButton.IsEnabled = false;
+        _busy = true;
+        MainMenu.IsEnabled = false;
+        AwbEntriesGrid.IsEnabled = ReplacementQueueGrid.IsEnabled = PlayerPanel.IsEnabled = LoopTimeline.IsEnabled = false;
+        UpdateCommandPreview();
         try
         {
             await action();
         }
         finally
         {
-            BrowseBankButton.IsEnabled = true;
-            ExecuteButton.IsEnabled = true;
-            PreviewEntryButton.IsEnabled = true;
-            ExportEntriesButton.IsEnabled = true;
+            _busy = false;
+            MainMenu.IsEnabled = true;
+            AwbEntriesGrid.IsEnabled = ReplacementQueueGrid.IsEnabled = PlayerPanel.IsEnabled = LoopTimeline.IsEnabled = true;
+            UpdateCommandPreview();
         }
     }
 
@@ -2637,8 +2469,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        LogTextBox.Text += $"[{DateTime.Now:HH:mm:ss}] {text.Trim()}{Environment.NewLine}";
-        LogTextBox.CaretIndex = LogTextBox.Text.Length;
+        _log.AppendLine($"[{DateTime.Now:HH:mm:ss}] {text.Trim()}");
     }
 
     private sealed record ProcessResult(int ExitCode, string Stdout, string Stderr)
@@ -2646,11 +2477,15 @@ public sealed partial class MainWindow : Window
         public string CombinedOutput => string.Join(Environment.NewLine, new[] { Stdout, Stderr }.Where(static value => !string.IsNullOrWhiteSpace(value)));
     }
 
-    private sealed record AwbEntryViewModel(int Index, int Id, string Extension, long Size, string Name, List<string> CueNames)
+    private sealed record AwbEntryViewModel(int Index, int Id, string Extension, long Size, string Name, List<string> CueNames, double? Duration)
     {
         public string PrimaryCue => FirstCueOrTechnicalId();
-        public string CueReferenceSummary => CueNames.Count.ToString(CultureInfo.InvariantCulture);
         public string CueTooltip => CueDetails;
+        public string DisplayDuration => Duration is { } seconds ? PlaybackTimeline.FormatClock(seconds) : "—";
+        public string DisplaySize => Size >= 1024 * 1024
+            ? $"{Size / (1024d * 1024):0.##} MiB"
+            : Size >= 1024 ? $"{Size / 1024d:0.#} KiB" : $"{Size} B";
+        public string ExactSize => $"{Size:N0} B";
         public string CueDetails => CueNames.Count == 0 ? UiText.Current.NoResolvedName : string.Join(Environment.NewLine, CueNames);
 
         private string FirstCueOrTechnicalId()
@@ -2664,9 +2499,9 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private sealed record ReplacementJob(string SelectorMode, int Entry, string AudioPath, int LoopMode, int LoopStart, int LoopEnd)
+    private sealed record ReplacementJob(int Entry, string AudioPath, int LoopMode, int LoopStart, int LoopEnd)
     {
-        public string Label => $"{(SelectorMode == "--id" ? "ID" : UiText.Current.Index)} {Entry} <- {Path.GetFileName(AudioPath) ?? AudioPath}";
+        public string Label => $"ID {Entry} · {Path.GetFileName(AudioPath)}";
     }
 
     private sealed record NewEntryRequest(string CueName, int TemplateAwbId, string AudioPath);
@@ -2674,38 +2509,26 @@ public sealed partial class MainWindow : Window
     private sealed record CueAction(string Kind, int AwbId, string OldName, string? NewName);
 
     private sealed class ReplacementQueueItem(
-        string selectorMode,
-        int entry,
-        string audioPath,
-        int loopMode,
-        int loopStart,
-        int loopEnd) : INotifyPropertyChanged
+        int entry, string entryName, string audioPath, int loopMode, int loopStart, int loopEnd) : INotifyPropertyChanged
     {
-        private int _entry = entry;
-
         public event PropertyChangedEventHandler? PropertyChanged;
 
-        public string SelectorMode { get; } = selectorMode;
-        public int Entry
-        {
-            get => _entry;
-            set
-            {
-                if (_entry == value)
-                {
-                    return;
-                }
-
-                _entry = Math.Max(0, value);
-                OnPropertyChanged();
-            }
-        }
+        public int Entry { get; } = entry;
+        public string EntryName { get; } = entryName;
         public string AudioPath { get; } = audioPath;
-        public int LoopMode { get; } = loopMode;
-        public int LoopStart { get; } = loopStart;
-        public int LoopEnd { get; } = loopEnd;
-        public string Mode => SelectorMode == "--id" ? "ID" : UiText.Current.Index;
-        public string AudioName => Path.GetFileName(AudioPath) ?? AudioPath;
+        public int LoopMode { get; private set; } = loopMode;
+        public int LoopStart { get; private set; } = loopStart;
+        public int LoopEnd { get; private set; } = loopEnd;
+        public string Mode => Local("Replacement", "Sustitución");
+        public string AudioName => Path.GetFileName(AudioPath);
+        public string DetailTooltip => LoopMode == 2 ? AudioPath : $"{AudioPath}{Environment.NewLine}{LoopStart} - {LoopEnd}";
+        public void SetLoop(int mode, int start, int end)
+        {
+            LoopMode = mode;
+            LoopStart = start;
+            LoopEnd = end;
+            OnPropertyChanged(nameof(DetailTooltip));
+        }
 
         public void RefreshLanguage() => OnPropertyChanged(nameof(Mode));
 
@@ -2717,29 +2540,34 @@ public sealed partial class MainWindow : Window
 
     private sealed class UiText
     {
-        public static UiText Current => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase)
-            ? Spanish
-            : English;
+        public static string LanguageCode { get; set; } = "en";
+        private static bool IsSpanish => LanguageCode == "es";
+        public static UiText Current => IsSpanish ? Spanish : English;
 
         private static UiText Spanish { get; } = new()
         {
-            Files = "Banco",
-            Browse = "Abrir ACB/AWB",
+            Open = "Abrir…",
+            Save = "Guardar…",
+            Settings = "Ajustes",
+            EntryIdentifier = "Identificador de entrada",
+            ShowAudioType = "Mostrar tipo de audio",
+            Language = "Idioma",
             PlayEntry = "Reproducir",
             Replace = "Sustituir",
             AddEntry = "Nueva entrada",
             Rename = "Renombrar",
             Delete = "Eliminar",
             ExportEntries = "Exportar WAV",
-            Remove = "Quitar",
-            Clear = "Limpiar",
-            UseSmpl = "Usar loop original",
-            PreviewLoop = "Reproducir loop",
+            Remove = "Quitar de la cola",
+            Clear = "Vaciar cola",
+            UseSmpl = "Cargar bucle original",
+            PreviewLoop = "Reproducir bucle",
             KeepHca = "Guardar audio codificado junto al AWB",
             KeepReports = "Guardar informes de exportación",
             UseModSuffix = "Añadir sufijo .mod",
+            FileMenu = "Archivo",
+            EditMenu = "Editar",
             ExportOptions = "Opciones de exportación",
-            Export = "Exportar",
             Operation = "Registro",
             Mode = "Modo",
             Entry = "Entrada",
@@ -2749,11 +2577,10 @@ public sealed partial class MainWindow : Window
             Type = "Tipo",
             Size = "Tamaño",
             PrimaryCue = "Nombre",
-            CueRefs = "Usos",
             NoResolvedName = "Nombre no resuelto en el ACB cargado",
-            AutoWavSmpl = "Loop del archivo",
+            AutoWavSmpl = "Bucle del archivo",
             Manual = "Manual",
-            NoLoop = "Sin loop",
+            NoLoop = "Sin bucle",
             AudioMissingPrefix = "No existe el archivo en cola",
             OutputExistsPrompt = "Ya existen archivos de salida. ¿Quieres sobrescribirlos?",
             OverwriteTitle = "Sobreescribir salida",
@@ -2800,35 +2627,39 @@ public sealed partial class MainWindow : Window
             InvalidLoopRange = "El rango de loop manual no es válido.",
             ReadEntriesBeforeIndexPatch = "Para usar índice, primero lee las entradas del AWB.",
             BankPairMissing = "No se encontró el par ACB/AWB junto al archivo seleccionado.",
-            NoLoopLower = "sin loop",
+            NoLoopLower = "sin bucle",
             PlayerStartFailed = "No se pudo iniciar el reproductor integrado.",
             PlayerCannotPlay = "El reproductor integrado no pudo reproducir ese archivo.",
             PickBankTitle = "Seleccionar ACB/AWB",
             PickAudioTitle = "Seleccionar audio",
-            PickOutputFolderTitle = "Seleccionar carpeta de salida",
             PickExportFolderTitle = "Seleccionar carpeta de exportación",
             PickEntryExportTitle = "Seleccionar carpeta para los WAV"
         };
 
         private static UiText English { get; } = new()
         {
-            Files = "Bank",
-            Browse = "Open ACB/AWB",
+            Open = "Open…",
+            Save = "Save…",
+            Settings = "Settings",
+            EntryIdentifier = "Entry identifier",
+            ShowAudioType = "Show audio type",
+            Language = "Language",
             PlayEntry = "Play",
             Replace = "Replace",
             AddEntry = "New entry",
             Rename = "Rename",
             Delete = "Delete",
             ExportEntries = "Export WAV",
-            Remove = "Remove",
-            Clear = "Clear",
-            UseSmpl = "Use original loop",
+            Remove = "Remove from queue",
+            Clear = "Clear queue",
+            UseSmpl = "Load original loop",
             PreviewLoop = "Play loop",
             KeepHca = "Keep encoded audio next to the AWB",
             KeepReports = "Keep export reports",
             UseModSuffix = "Append .mod suffix",
+            FileMenu = "File",
+            EditMenu = "Edit",
             ExportOptions = "Export options",
-            Export = "Export",
             Operation = "Log",
             Mode = "Mode",
             Entry = "Entry",
@@ -2838,7 +2669,6 @@ public sealed partial class MainWindow : Window
             Type = "Type",
             Size = "Size",
             PrimaryCue = "Name",
-            CueRefs = "Uses",
             NoResolvedName = "No name resolved from the loaded ACB",
             AutoWavSmpl = "File loop",
             Manual = "Manual",
@@ -2894,13 +2724,16 @@ public sealed partial class MainWindow : Window
             PlayerCannotPlay = "The built-in player could not play that file.",
             PickBankTitle = "Select ACB/AWB",
             PickAudioTitle = "Select audio",
-            PickOutputFolderTitle = "Select output folder",
             PickExportFolderTitle = "Select export folder",
             PickEntryExportTitle = "Select folder for WAV files"
         };
 
-        public string Files { get; init; } = "";
-        public string Browse { get; init; } = "";
+        public string Open { get; init; } = "";
+        public string Save { get; init; } = "";
+        public string Settings { get; init; } = "";
+        public string EntryIdentifier { get; init; } = "";
+        public string ShowAudioType { get; init; } = "";
+        public string Language { get; init; } = "";
         public string PlayEntry { get; init; } = "";
         public string Replace { get; init; } = "";
         public string AddEntry { get; init; } = "";
@@ -2914,8 +2747,9 @@ public sealed partial class MainWindow : Window
         public string KeepHca { get; init; } = "";
         public string KeepReports { get; init; } = "";
         public string UseModSuffix { get; init; } = "";
+        public string FileMenu { get; init; } = "";
+        public string EditMenu { get; init; } = "";
         public string ExportOptions { get; init; } = "";
-        public string Export { get; init; } = "";
         public string Operation { get; init; } = "";
         public string Mode { get; init; } = "";
         public string Entry { get; init; } = "";
@@ -2925,7 +2759,6 @@ public sealed partial class MainWindow : Window
         public string Type { get; init; } = "";
         public string Size { get; init; } = "";
         public string PrimaryCue { get; init; } = "";
-        public string CueRefs { get; init; } = "";
         public string NoResolvedName { get; init; } = "";
         public string AutoWavSmpl { get; init; } = "";
         public string Manual { get; init; } = "";
@@ -2981,54 +2814,56 @@ public sealed partial class MainWindow : Window
         public string PlayerCannotPlay { get; init; } = "";
         public string PickBankTitle { get; init; } = "";
         public string PickAudioTitle { get; init; } = "";
-        public string PickOutputFolderTitle { get; init; } = "";
         public string PickExportFolderTitle { get; init; } = "";
         public string PickEntryExportTitle { get; init; } = "";
 
         public string AudioMissing(string path) => $"{AudioMissingPrefix}: {path}";
-        public string NewEntryQueued(string cue, int templateId) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase)
+        public string NewEntryQueued(string cue, int templateId) => IsSpanish
             ? $"Nueva entrada en cola: {cue} (plantilla ID {templateId})"
             : $"New entry queued: {cue} (template ID {templateId})";
-        public string AudioRoot(string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Raíz: {path}" : $"Root: {path}";
-        public string DataRoot(string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Datos: {path}" : $"Data: {path}";
-        public string PreferencesPath(string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Preferencias: {path}" : $"Preferences: {path}";
-        public string PluginAvailable(string name, string source, string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Herramienta lista: {name} ({source}) {path}" : $"Tool ready: {name} ({source}) {path}";
-        public string PluginUnavailable(string name, string error) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Herramienta no disponible: {name}. {error}" : $"Tool unavailable: {name}. {error}";
-        public string AwbInspected(int count) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Entradas leídas: {count}." : $"Entries read: {count}.";
-        public string PreviewReady(string decoder, string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Listo para reproducir ({decoder}): {path}" : $"Ready to play ({decoder}): {path}";
-        public string BuildingAwb(int current, int total, string label) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Generando audio ({current}/{total}): {label}" : $"Building audio ({current}/{total}): {label}";
-        public string PatchingBank(int current, int total) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Actualizando banco ({current}/{total})..." : $"Updating bank ({current}/{total})...";
-        public string Done(string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Listo: {path}" : $"Done: {path}";
-        public string AudioInfo(int samples, int sampleRate, string loop) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Audio: {samples} muestras, {sampleRate} Hz, loop: {loop}." : $"Audio: {samples} samples, {sampleRate} Hz, loop: {loop}.";
-        public string Queued(string file, string mode, int entry) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Cola: {file} -> {mode} {entry}" : $"Queued: {file} -> {mode} {entry}";
-        public string FileMissing(string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"No existe el archivo: {path}" : $"File not found: {path}";
-        public string QueuedFileMissing(string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"No existe el archivo en cola: {path}" : $"Queued file not found: {path}";
-        public string InvalidLoopRangeForEntry(string mode, int entry) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"El rango de loop manual no es válido para {mode} {entry}." : $"The manual loop range is invalid for {mode} {entry}.";
-        public string InvalidReplacementTarget(string mode, int entry) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"No se añadió a la cola: {mode} {entry} no está disponible." : $"Not queued: {mode} {entry} is not available.";
-        public string AudioSummary(int samples, string duration, string loop) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Audio: {samples} muestras ({duration}). Loop: {loop}." : $"Audio: {samples} samples ({duration}). Loop: {loop}.";
-        public string PlayerCannotPlayWithError(string error) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"El reproductor integrado no pudo reproducir ese archivo: {error}" : $"The built-in player could not play that file: {error}";
-        public string ReplaceReportReadFailed(string path) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"No se pudo leer el informe de reemplazo: {path}" : $"Replacement report could not be read: {path}";
-        public string SingleReplacementPreview(string mode, string selectorValue, string patchId) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Se exportará 1 reemplazo: {mode} {selectorValue} -> entrada {patchId}." : $"1 replacement will be exported: {mode} {selectorValue} -> entry {patchId}.";
-        public string BatchReplacementPreview(int count) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"Se exportarán {count} reemplazos en este banco." : $"{count} replacements will be exported in this bank.";
-        public string PreferencesLoadFailed(string message) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"No se pudieron cargar preferencias: {message}" : $"Preferences could not be loaded: {message}";
-        public string PreferencesSaveFailed(string message) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase) ? $"No se pudieron guardar preferencias: {message}" : $"Preferences could not be saved: {message}";
-        public string EntryCueDetails(int id, int index, string cueDetails) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase)
-            ? $"Entrada {id} / índice {index}{Environment.NewLine}{cueDetails}"
-            : $"Entry {id} / index {index}{Environment.NewLine}{cueDetails}";
+        public string AudioRoot(string path) => IsSpanish ? $"Raíz: {path}" : $"Root: {path}";
+        public string DataRoot(string path) => IsSpanish ? $"Datos: {path}" : $"Data: {path}";
+        public string PreferencesPath(string path) => IsSpanish ? $"Preferencias: {path}" : $"Preferences: {path}";
+        public string PluginAvailable(string name, string source, string path) => IsSpanish ? $"Herramienta lista: {name} ({source}) {path}" : $"Tool ready: {name} ({source}) {path}";
+        public string PluginUnavailable(string name, string error) => IsSpanish ? $"Herramienta no disponible: {name}. {error}" : $"Tool unavailable: {name}. {error}";
+        public string AwbInspected(int count) => IsSpanish ? $"Entradas leídas: {count}." : $"Entries read: {count}.";
+        public string PreviewReady(string decoder, string path) => IsSpanish ? $"Listo para reproducir ({decoder}): {path}" : $"Ready to play ({decoder}): {path}";
+        public string BuildingAwb(int current, int total, string label) => IsSpanish ? $"Generando audio ({current}/{total}): {label}" : $"Building audio ({current}/{total}): {label}";
+        public string PatchingBank(int current, int total) => IsSpanish ? $"Actualizando banco ({current}/{total})..." : $"Updating bank ({current}/{total})...";
+        public string Done(string path) => IsSpanish ? $"Listo: {path}" : $"Done: {path}";
+        public string AudioInfo(int samples, int sampleRate, string loop) => IsSpanish ? $"Audio: {samples} muestras, {sampleRate} Hz, loop: {loop}." : $"Audio: {samples} samples, {sampleRate} Hz, loop: {loop}.";
+        public string Queued(string file, string mode, int entry) => IsSpanish ? $"Cola: {file} -> {mode} {entry}" : $"Queued: {file} -> {mode} {entry}";
+        public string FileMissing(string path) => IsSpanish ? $"No existe el archivo: {path}" : $"File not found: {path}";
+        public string QueuedFileMissing(string path) => IsSpanish ? $"No existe el archivo en cola: {path}" : $"Queued file not found: {path}";
+        public string InvalidLoopRangeForEntry(string mode, int entry) => IsSpanish ? $"El rango de loop manual no es válido para {mode} {entry}." : $"The manual loop range is invalid for {mode} {entry}.";
+        public string InvalidReplacementTarget(string mode, int entry) => IsSpanish ? $"No se añadió a la cola: {mode} {entry} no está disponible." : $"Not queued: {mode} {entry} is not available.";
+        public string AudioSummary(int samples, string duration, string loop) => IsSpanish ? $"Audio: {samples} muestras ({duration}). Loop: {loop}." : $"Audio: {samples} samples ({duration}). Loop: {loop}.";
+        public string PlayerCannotPlayWithError(string error) => IsSpanish ? $"El reproductor integrado no pudo reproducir ese archivo: {error}" : $"The built-in player could not play that file: {error}";
+        public string ReplaceReportReadFailed(string path) => IsSpanish ? $"No se pudo leer el informe de reemplazo: {path}" : $"Replacement report could not be read: {path}";
+        public string SingleReplacementPreview(string mode, string selectorValue, string patchId) => IsSpanish ? $"Se exportará 1 reemplazo: {mode} {selectorValue} -> entrada {patchId}." : $"1 replacement will be exported: {mode} {selectorValue} -> entry {patchId}.";
+        public string BatchReplacementPreview(int count) => IsSpanish ? $"Se exportarán {count} reemplazos en este banco." : $"{count} replacements will be exported in this bank.";
+        public string PreferencesLoadFailed(string message) => IsSpanish ? $"No se pudieron cargar preferencias: {message}" : $"Preferences could not be loaded: {message}";
+        public string PreferencesSaveFailed(string message) => IsSpanish ? $"No se pudieron guardar preferencias: {message}" : $"Preferences could not be saved: {message}";
     }
 
     private sealed class UserPreferences
     {
         public string AcbPath { get; set; } = "";
         public string AwbPath { get; set; } = "";
+        public string SourceAcbPath { get; set; } = "";
+        public string SourceAwbPath { get; set; } = "";
         public string AudioPath { get; set; } = "";
         public string OutputDirectory { get; set; } = "";
         public string Language { get; set; } = "en";
         public int SelectorModeIndex { get; set; }
+        public bool ShowAudioType { get; set; } = true;
+        public bool[]? EntryColumns { get; set; }
+        public bool UseTimeUnits { get; set; }
+        public bool ShowAudioMetadata { get; set; } = true;
+        public string? PaletteColor { get; set; }
+        public Dictionary<string, int[]>? RowOrders { get; set; }
+        public int[]? ColumnOrder { get; set; }
         public int EntryNumber { get; set; }
-        public int LoopModeIndex { get; set; }
-        public int LoopStart { get; set; }
-        public int LoopEnd { get; set; }
         public bool KeepHca { get; set; }
         public bool KeepReports { get; set; }
         public bool UseModSuffix { get; set; }
@@ -3048,6 +2883,7 @@ public sealed partial class MainWindow : Window
         public int Index { get; set; }
         public int Id { get; set; }
         public long Size { get; set; }
+        public double? Duration { get; set; }
         public string? Extension { get; set; }
         public string? Name { get; set; }
         [JsonPropertyName("cue_names")]

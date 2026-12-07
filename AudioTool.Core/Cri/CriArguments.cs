@@ -6,8 +6,8 @@ internal sealed class CriArguments
 {
     private static readonly HashSet<string> Flags =
     [
-        "summary", "no-loop", "no-vgmstream-download", "no-ffmpeg-download",
-        "keep-hca", "match-original-hca-profile", "memory", "patch-cue-lengths"
+        "summary", "include-duration", "no-loop", "no-vgmstream-download", "no-ffmpeg-download",
+        "keep-hca", "match-original-hca-profile", "memory", "patch-cue-lengths", "allow-hca-loop-trim"
     ];
     private readonly List<string> _positions = [];
     private readonly Dictionary<string, List<string>> _options = new(StringComparer.Ordinal);

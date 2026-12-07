@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Level5.AudioTool.Core.Cri;
 
 namespace Level5.AudioTool.Tests;
@@ -86,6 +87,56 @@ public sealed class CriAcbCommandsTests
             Assert.Equal(original, File.ReadAllBytes(source));
             Assert.Equal(cues.Write(), Assert.IsType<byte[]>(UtfField.Find(renamed.Rows[0], "CueTable")?.Value));
             Assert.Equal(waveforms.Write(), Assert.IsType<byte[]>(UtfField.Find(renamed.Rows[0], "WaveformTable")?.Value));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RemovingOneAliasPreservesItsCueAndTheOtherNames()
+    {
+        string directory = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string source = Path.Combine(directory, "source.acb");
+            string target = Path.Combine(directory, "target.acb");
+            var cues = new UtfTable("CueTable",
+                [[Field("ReferenceType", 0x50, 1), Field("ReferenceIndex", 0x52, 0)],
+                 [Field("ReferenceType", 0x50, 1), Field("ReferenceIndex", 0x52, 1)]]);
+            var waveforms = new UtfTable("WaveformTable",
+                [[Field("StreamAwbId", 0x52, 7)], [Field("StreamAwbId", 0x52, 11)]]);
+            var names = new UtfTable("CueNameTable",
+                [[Field("CueIndex", 0x52, 0), Field("CueName", 0x5a, "Primary")],
+                 [Field("CueIndex", 0x52, 0), Field("CueName", 0x5a, "Alias")],
+                 [Field("CueIndex", 0x52, 1), Field("CueName", 0x5a, "Other")]]);
+
+            byte[] original = new UtfTable("Acb",
+                [[Field("CueTable", 0x5b, cues.Write()), Field("WaveformTable", 0x5b, waveforms.Write()),
+                  Field("CueNameTable", 0x5b, names.Write())]]).Write();
+            File.WriteAllBytes(source, original);
+            string awb = Path.Combine(directory, "bank.awb");
+            File.WriteAllBytes(awb, new Afs2Bank(2, 0, 4, 2, 32, 0,
+                [new Afs2Entry(7, "HCA\0first"u8.ToArray()), new Afs2Entry(11, "HCA\0second"u8.ToArray())]).Write());
+            Assert.Equal(new[] { "Primary", "Alias" }, ReadNames(source)[0]);
+
+            CriCommands.Run(["delete-acb-cue", "--acb", source, "--output", target, "--cue-name", "Alias"],
+                directory, directory);
+
+            byte[] edited = File.ReadAllBytes(target);
+            var routedNames = ReadNames(target);
+            Assert.Equal("Primary", Assert.Single(routedNames[0]));
+            Assert.Equal("Other", Assert.Single(routedNames[1]));
+            Assert.Equal(2, UtfTable.Read(edited).NestedTables()["CueTable"].Rows.Count);
+
+            string[][] ReadNames(string acb)
+            {
+                using var metadata = JsonDocument.Parse(CriCommands.Run(["inspect", awb, "--acb", acb], directory, directory));
+                return metadata.RootElement.GetProperty("entries").EnumerateArray()
+                    .Select(entry => entry.GetProperty("cue_names").EnumerateArray().Select(name => name.GetString()!).ToArray())
+                    .ToArray();
+            }
         }
         finally
         {

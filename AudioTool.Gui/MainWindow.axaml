@@ -7,120 +7,79 @@
         MinWidth="1100"
         MinHeight="720"
         Title="Lilac Audio Tool"
-        Icon="/Assets/icon.ico"
         DragDrop.AllowDrop="True">
-  <Grid Margin="18" RowDefinitions="Auto,*,Auto" RowSpacing="14">
-    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="10">
-      <TextBlock Text="Lilac Audio Tool" FontSize="28" FontWeight="Bold" VerticalAlignment="Center" />
-      <ComboBox x:Name="LanguageComboBox"
-                Grid.Column="1"
-                Width="115"
-                VerticalAlignment="Center"
-                SelectedIndex="0"
-                SelectionChanged="OnLanguageChanged">
-        <ComboBoxItem Content="English" />
-        <ComboBoxItem Content="Español" />
-      </ComboBox>
-    </Grid>
+  <Grid RowDefinitions="Auto,Auto,*,Auto">
+    <Menu x:Name="MainMenu" Background="{DynamicResource PanelBrush}">
+      <MenuItem x:Name="FileMenu" Header="File">
+        <MenuItem x:Name="OpenBankMenuItem" Header="Open…" Click="OnBrowseBankClick" />
+        <Separator />
+        <MenuItem x:Name="SaveBankMenuItem" Header="Save…" Click="OnExecuteClick" />
+        <MenuItem x:Name="ExportEntriesMenuItem" Header="Export WAV" Click="OnExportEntriesClick" />
+      </MenuItem>
+      <MenuItem x:Name="EditMenu" Header="Edit">
+        <MenuItem x:Name="AddEntryMenuItem" Header="New entry" Click="OnAddEntryClick" />
+        <MenuItem x:Name="SubstituteMenuItem" Header="Replace" Click="OnSubstituteClick" />
+        <MenuItem x:Name="RenameEntryMenuItem" Header="Rename" Click="OnRenameEntryClick" />
+        <MenuItem x:Name="DeleteEntryMenuItem" Classes="danger" Header="Delete" Click="OnDeleteEntryClick" />
+        <Separator />
+        <MenuItem x:Name="RemoveReplacementMenuItem" Header="Remove from queue" Click="OnRemoveReplacementClick" />
+        <MenuItem x:Name="ClearReplacementsMenuItem" Header="Clear queue" Click="OnClearReplacementsClick" />
+      </MenuItem>
+      <MenuItem x:Name="SettingsMenuItem" Header="Settings" Click="OnSettingsClick" />
+    </Menu>
 
-    <Grid Grid.Row="1">
+    <Border Grid.Row="1" Classes="panel" Padding="10" Margin="14,10,14,0" ClipToBounds="True">
+      <local:PlaybackTimeline x:Name="LoopTimeline"
+                              Height="112"
+                              PointerPressed="OnLoopTimelinePointerPressed"
+                              PointerMoved="OnLoopTimelinePointerMoved"
+                              PointerReleased="OnLoopTimelinePointerReleased"
+                              PointerCaptureLost="OnLoopTimelinePointerCaptureLost"
+                              SizeChanged="OnLoopTimelineSizeChanged" />
+    </Border>
+
+    <Grid Grid.Row="2" Margin="14,10,14,14">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="300" MinWidth="245" />
-        <ColumnDefinition Width="12" />
-        <ColumnDefinition Width="*" MinWidth="200" />
+        <ColumnDefinition Width="*" MinWidth="250" />
         <ColumnDefinition Width="12" />
         <ColumnDefinition Width="360" MinWidth="285" />
       </Grid.ColumnDefinitions>
-      <Border Grid.Column="0" Padding="14" CornerRadius="10" Background="#101C1C1C">
-        <StackPanel Spacing="8">
-          <TextBlock x:Name="FilesHeaderTextBlock" Text="Bank" FontWeight="SemiBold" />
-          <Button x:Name="BrowseBankButton"
-                  Content="Open ACB/AWB"
-                  HorizontalAlignment="Stretch"
-                  HorizontalContentAlignment="Center"
-                  Click="OnBrowseBankClick" />
-          <TextBox x:Name="WavPathTextBox" IsVisible="False" IsReadOnly="True" />
-          <TextBox x:Name="OutputDirectoryTextBox" IsVisible="False" IsReadOnly="True" />
-        </StackPanel>
-      </Border>
+      <TextBox x:Name="OutputDirectoryTextBox" IsVisible="False" IsReadOnly="True" />
 
-      <GridSplitter Grid.Column="1"
-                    Width="8"
-                    Margin="1,0"
-                    Background="#304F807D"
-                    ResizeDirection="Columns"
-                    ResizeBehavior="PreviousAndNext"
-                    ShowsPreview="True"
-                    Cursor="SizeWestEast" />
+      <Border Grid.Column="0" Classes="panel">
+        <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+          <DockPanel IsVisible="{Binding #OpenBankButton.IsVisible}" LastChildFill="False">
+            <Button x:Name="OpenBankButton" DockPanel.Dock="Left"
+                    Content="Open ACB/AWB…" Classes="primary" Click="OnBrowseBankClick" />
 
-      <Border Grid.Column="2" Padding="14" CornerRadius="10" Background="#101C1C1C">
-        <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="10">
-          <WrapPanel ItemSpacing="8" LineSpacing="6">
-
-            <Button x:Name="PreviewEntryButton"
-                    Content="Play"
-                    Click="OnPreviewEntryClick" />
-            <Button x:Name="AddEntryButton"
-                    Content="New entry"
-                    Click="OnAddEntryClick" />
-            <Button x:Name="ExportEntriesButton"
-                    Content="Export WAV"
-                    Click="OnExportEntriesClick" />
-          </WrapPanel>
-
-          <Border Grid.Row="1" x:Name="SelectedEntryDetails" IsVisible="False" Padding="10" CornerRadius="6" Background="#14282929">
-            <TextBlock x:Name="SelectedEntryTextBlock"
-                       TextWrapping="Wrap" />
-          </Border>
-
-          <WrapPanel Grid.Row="2" ItemSpacing="8" LineSpacing="6">
-
-            <ComboBox x:Name="SelectorModeComboBox" SelectedIndex="0" SelectionChanged="OnSelectorChanged">
-              <ComboBoxItem Content="ID AWB" />
-              <ComboBoxItem Content="Index" />
-            </ComboBox>
-            <NumericUpDown x:Name="EntryNumberBox"
-                           Width="110"
-                           Minimum="0"
-                           Maximum="999999"
-                           Increment="1"
-                           Value="0"
-                           ValueChanged="OnSelectorNumberChanged" />
-            <Button x:Name="SubstituteButton"
-                    Content="Replace"
-                    Click="OnSubstituteClick" />
-            <Button x:Name="RenameEntryButton"
-                    Content="Rename"
-                    Click="OnRenameEntryClick" />
-            <Button x:Name="DeleteEntryButton"
-                    Content="Delete"
-                    Click="OnDeleteEntryClick" />
-          </WrapPanel>
-
-          <DataGrid Grid.Row="3"
+          </DockPanel>
+          <TextBox Grid.Row="1" x:Name="EntrySearchBox" Watermark="Search" TextChanged="OnEntrySearchChanged"
+                   KeyDown="OnSearchKeyDown" AutomationProperties.Name="Search entries" />
+          <TextBlock Grid.Row="2" x:Name="FilterMessage" IsVisible="False" IsHitTestVisible="False"
+                     ZIndex="1" Margin="0,60,0,0" HorizontalAlignment="Center" VerticalAlignment="Top" />
+          <DataGrid Grid.Row="2"
                     x:Name="AwbEntriesGrid"
                     SelectionMode="Extended"
                     RowHeight="34"
                     AutoGenerateColumns="False"
                     IsReadOnly="True"
                     CanUserResizeColumns="True"
+                    CanUserReorderColumns="True"
                     GridLinesVisibility="Horizontal"
                     PointerPressed="OnAwbEntriesPointerPressed"
+                    DoubleTapped="OnAwbEntryDoubleTapped"
                     SelectionChanged="OnAwbEntrySelectionChanged">
             <DataGrid.ContextMenu>
               <ContextMenu>
                 <MenuItem x:Name="ContextExportEntriesItem" Header="Export WAV" Click="OnExportEntriesClick" />
                 <MenuItem x:Name="ContextSubstituteItem" Header="Replace" Click="OnSubstituteClick" />
                 <MenuItem x:Name="ContextRenameItem" Header="Rename" Click="OnRenameEntryClick" />
-                <MenuItem x:Name="ContextDeleteItem" Header="Delete" Click="OnDeleteEntryClick" />
+                <MenuItem x:Name="ContextDeleteItem" Classes="danger" Header="Delete" Click="OnDeleteEntryClick" />
               </ContextMenu>
             </DataGrid.ContextMenu>
             <DataGrid.Columns>
-              <DataGridTextColumn Header="Index" Binding="{Binding Index}" Width="74" MinWidth="56" />
-              <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="74" MinWidth="56" />
-              <DataGridTextColumn Header="Type" Binding="{Binding Extension}" Width="78" MinWidth="62" />
-              <DataGridTextColumn Header="Size" Binding="{Binding Size}" Width="102" MinWidth="78" />
-              <DataGridTemplateColumn Header="Name" Width="2*" MinWidth="180">
+              <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="84" MinWidth="84" />
+              <DataGridTemplateColumn Header="Name" SortMemberPath="PrimaryCue" Width="2*" MinWidth="180">
                 <DataGridTemplateColumn.CellTemplate>
                   <DataTemplate>
                     <Border ClipToBounds="True">
@@ -133,34 +92,44 @@
                   </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
-              <DataGridTextColumn Header="Uses" Binding="{Binding CueReferenceSummary}" Width="72" MinWidth="54" />
+              <DataGridTextColumn Header="Duration" Binding="{Binding DisplayDuration}" SortMemberPath="Duration" Width="100" MinWidth="84" />
+              <DataGridTextColumn Header="Format" Binding="{Binding Extension}" Width="98" MinWidth="92" />
+              <DataGridTemplateColumn Header="Size" Width="108" MinWidth="96" SortMemberPath="Size">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding DisplaySize}" ToolTip.Tip="{Binding ExactSize}"
+                               HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" />
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
             </DataGrid.Columns>
           </DataGrid>
         </Grid>
       </Border>
 
-      <GridSplitter Grid.Column="3"
+      <GridSplitter Grid.Column="1"
                     Width="8"
                     Margin="1,0"
-                    Background="#304F807D"
                     ResizeDirection="Columns"
                     ResizeBehavior="PreviousAndNext"
                     ShowsPreview="True"
                     Cursor="SizeWestEast" />
 
-      <Grid Grid.Column="4" RowDefinitions="Auto,12,210,12,*">
-        <Border Grid.Row="0" Padding="14" CornerRadius="10" Background="#101C1C1C">
+      <Grid Grid.Column="2" RowDefinitions="Auto,12,*">
+        <Border Grid.Row="0" x:Name="PlayerPanel" Classes="panel">
           <StackPanel Spacing="10">
+            <TextBlock x:Name="SourceText" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="8" LineSpacing="6">
+              <Button x:Name="PlaybackButton" Width="40" Height="36" Content="▶" FontSize="16"
+                      AutomationProperties.Name="Play or stop audio" Click="OnPlaybackToggleClick" />
+              <Button x:Name="OriginalButton" Content="Original" Click="OnOriginalClick" />
+              <Button x:Name="ReplacementButton" Content="Replacement" Click="OnReplacementClick" />
+            </WrapPanel>
 
             <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
               <ComboBox x:Name="LoopModeComboBox"
                         HorizontalAlignment="Stretch"
-                        SelectedIndex="0"
-                        SelectionChanged="OnLoopModeChanged">
-                <ComboBoxItem Content="File loop" />
-                <ComboBoxItem Content="Manual" />
-                <ComboBoxItem Content="No loop" />
-              </ComboBox>
+                        SelectionChanged="OnLoopModeChanged" />
               <WrapPanel Grid.Row="1" ItemSpacing="8" LineSpacing="6">
                 <Button x:Name="UseWavLoopButton"
                         Content="Use original loop"
@@ -172,90 +141,70 @@
                         Click="OnPreviewLoopClick" />
               </WrapPanel>
             </Grid>
+            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" RowSpacing="4" ColumnSpacing="8">
+              <TextBlock x:Name="LoopStartLabel" Text="Start" Classes="muted" />
+              <TextBlock Grid.Column="1" x:Name="LoopEndLabel" Text="End" Classes="muted" />
+              <NumericUpDown Grid.Row="1" x:Name="LoopStartBox" Minimum="0" Maximum="0" Increment="1"
+                             AutomationProperties.LabeledBy="{Binding #LoopStartLabel}"
+                             ValueChanged="OnLoopNumberChanged" />
+              <NumericUpDown Grid.Row="1" Grid.Column="1" x:Name="LoopEndBox" Minimum="0" Maximum="0" Increment="1"
+                             AutomationProperties.LabeledBy="{Binding #LoopEndLabel}"
+                             ValueChanged="OnLoopNumberChanged" />
+              <TextBox Grid.Row="1" x:Name="LoopStartTime" IsVisible="False"
+                       AutomationProperties.LabeledBy="{Binding #LoopStartLabel}" LostFocus="OnLoopTimeLostFocus" KeyDown="OnLoopTimeKeyDown" />
+              <TextBox Grid.Row="1" Grid.Column="1" x:Name="LoopEndTime" IsVisible="False"
+                       AutomationProperties.LabeledBy="{Binding #LoopEndLabel}" LostFocus="OnLoopTimeLostFocus" KeyDown="OnLoopTimeKeyDown" />
+            </Grid>
             <TextBlock x:Name="LoopSummaryTextBlock"
                        IsVisible="False"
-                       Opacity="0.75"
+                       Classes="muted"
                        TextWrapping="Wrap" />
-            <Grid ColumnDefinitions="44,*" ColumnSpacing="10">
-              <Button x:Name="PlaybackButton"
-                      Width="40"
-                      Height="74"
-                      Content="▶"
-                      FontSize="16"
-                      Click="OnPlaybackToggleClick" />
-              <local:PlaybackTimeline Grid.Column="1"
-                                      x:Name="LoopTimeline"
-                                      Height="74"
-                                      PointerPressed="OnLoopTimelinePointerPressed"
-                                      PointerMoved="OnLoopTimelinePointerMoved"
-                                      PointerReleased="OnLoopTimelinePointerReleased"
-                                      PointerCaptureLost="OnLoopTimelinePointerCaptureLost"
-                                      SizeChanged="OnLoopTimelineSizeChanged" />
-            </Grid>
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-              <NumericUpDown x:Name="LoopStartBox"
-                             Minimum="0"
-                             Maximum="0"
-                             Increment="1"
-                             ValueChanged="OnLoopNumberChanged" />
-              <NumericUpDown Grid.Column="1"
-                             x:Name="LoopEndBox"
-                             Minimum="0"
-                             Maximum="0"
-                             Increment="1"
-                             ValueChanged="OnLoopNumberChanged" />
-            </Grid>
+
           </StackPanel>
         </Border>
 
         <GridSplitter Grid.Row="1"
                       Height="8"
                       Margin="0,1"
-                      Background="#304F807D"
                       ResizeDirection="Rows"
                       ResizeBehavior="PreviousAndNext"
                       ShowsPreview="True"
                       Cursor="SizeNorthSouth" />
 
-        <Border Grid.Row="2" Padding="14" CornerRadius="10" Background="#101C1C1C">
-          <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
-            <WrapPanel ItemSpacing="8" LineSpacing="6">
-
-              <Button x:Name="RemoveReplacementButton"
-                      Content="Remove"
-                      Click="OnRemoveReplacementClick" />
-              <Button x:Name="ClearReplacementsButton"
-                      Content="Clear"
-                      Click="OnClearReplacementsClick" />
-            </WrapPanel>
-            <TextBlock Grid.Row="1"
-                       x:Name="CommandPreviewTextBlock"
-                       Text="No command prepared."
-                       Opacity="0.75"
-                       TextWrapping="Wrap" />
-            <DataGrid Grid.Row="2"
-                      x:Name="ReplacementQueueGrid"
+        <Border Grid.Row="2" Classes="panel">
+          <Grid RowDefinitions="Auto,*" RowSpacing="6">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" x:Name="RemoveChangeButton" Content="Remove"
+                      Click="OnRemoveReplacementClick" MinHeight="28" Padding="8,3" />
+              <TextBlock x:Name="ChangesHeading" Text="Pending changes" FontWeight="SemiBold"
+                         VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+            <TextBlock Grid.Row="1" x:Name="CommandPreviewTextBlock" Classes="muted"
+                       VerticalAlignment="Top" />
+            <DataGrid Grid.Row="1" x:Name="ReplacementQueueGrid"
                       RowHeight="32"
                       AutoGenerateColumns="False"
-                      IsReadOnly="False"
+                      IsReadOnly="True"
                       CanUserResizeColumns="True"
                       GridLinesVisibility="Horizontal"
-                      BeginningEdit="OnReplacementBeginningEdit"
-                      CellEditEnded="OnReplacementCellEditEnded"
                       SelectionChanged="OnReplacementSelectionChanged">
               <DataGrid.Columns>
-                <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="72" MinWidth="58" IsReadOnly="True" />
-                <DataGridTextColumn Header="Entry" Binding="{Binding Entry, Mode=TwoWay}" Width="92" MinWidth="72" />
-                <DataGridTemplateColumn Header="Audio" Width="*" MinWidth="170" IsReadOnly="True">
+                <DataGridTextColumn Header="Mode" Binding="{Binding Mode}" Width="124" MinWidth="120" IsReadOnly="True" />
+                <DataGridTemplateColumn Header="Entry" Width="*" MinWidth="90">
                   <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                      <Border ClipToBounds="True">
-                        <TextBlock Text="{Binding AudioName}"
-                                   TextTrimming="CharacterEllipsis"
-                                   TextWrapping="NoWrap"
-                                   VerticalAlignment="Center"
-                                   ToolTip.Tip="{Binding AudioPath}" />
-                      </Border>
+                      <Button HorizontalAlignment="Stretch" Classes="pending-link" Click="OnPendingEntryClick" ToolTip.Tip="{Binding EntryName}">
+                        <TextBlock Text="{Binding EntryName}" TextTrimming="CharacterEllipsis" />
+                      </Button>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="File" Width="*" MinWidth="90" IsReadOnly="True">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <Button HorizontalAlignment="Stretch" Classes="pending-link" Click="OnPendingFileClick" ToolTip.Tip="{Binding DetailTooltip}">
+                        <TextBlock Text="{Binding AudioName}" TextTrimming="CharacterEllipsis" />
+                      </Button>
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
@@ -264,40 +213,14 @@
           </Grid>
         </Border>
 
-        <GridSplitter Grid.Row="3"
-                      Height="8"
-                      Margin="0,1"
-                      Background="#304F807D"
-                      ResizeDirection="Rows"
-                      ResizeBehavior="PreviousAndNext"
-                      ShowsPreview="True"
-                      Cursor="SizeNorthSouth" />
 
-        <Border Grid.Row="4" Padding="14" CornerRadius="10" Background="#101C1C1C">
-          <Grid RowDefinitions="Auto,*" RowSpacing="10">
-            <TextBlock x:Name="OperationHeaderTextBlock" Text="Log" FontWeight="SemiBold" />
-            <TextBox Grid.Row="1"
-                     x:Name="LogTextBox"
-                     IsReadOnly="True"
-                     AcceptsReturn="True"
-                     TextWrapping="Wrap"
-                     ScrollViewer.VerticalScrollBarVisibility="Auto"
-                     ScrollViewer.HorizontalScrollBarVisibility="Auto" />
-          </Grid>
-        </Border>
       </Grid>
     </Grid>
-    <Border Grid.Row="2" Padding="14,8" CornerRadius="10" Background="#16232424">
-      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-        <WrapPanel ItemSpacing="14" LineSpacing="6" VerticalAlignment="Center">
-          <TextBlock x:Name="ExportOptionsHeaderTextBlock" Text="Export options" FontWeight="SemiBold" VerticalAlignment="Center" />
-          <CheckBox x:Name="KeepHcaCheckBox" Content="Keep encoded audio next to the AWB" IsChecked="False" />
-          <CheckBox x:Name="KeepReportsCheckBox" Content="Keep export reports" IsChecked="False" />
-          <CheckBox x:Name="UseModSuffixCheckBox" Content="Append .mod suffix" IsChecked="False" />
-        </WrapPanel>
-        <Button Grid.Column="1" x:Name="ExecuteButton" Content="Export" Padding="22,10"
-                VerticalAlignment="Center" Click="OnExecuteClick" />
-      </Grid>
-    </Border>
+    <DockPanel Grid.Row="3" x:Name="StatusBar" IsVisible="False" Margin="14,0,14,10">
+      <Button DockPanel.Dock="Right" x:Name="OpenExportFolderButton" IsVisible="False"
+              Content="Open folder" Click="OnOpenExportFolderClick" Margin="8,0,0,0" />
+      <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                 ToolTip.Tip="{Binding #StatusText.Text}" AutomationProperties.LiveSetting="Polite" />
+    </DockPanel>
   </Grid>
 </Window>

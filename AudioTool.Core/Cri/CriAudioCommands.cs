@@ -215,7 +215,7 @@ internal static class CriAudioCommands
             command.AddRange(["--bitrate", bitrate.Value.ToString(CultureInfo.InvariantCulture)]);
         if (args.Get("key") is { Length: > 0 } key)
             command.AddRange(["--key", key]);
-        if (hca && loopStart.HasValue && loopEnd.HasValue)
+        if (hca && loopStart.HasValue && loopEnd.HasValue && !args.Has("allow-hca-loop-trim"))
         {
             loopStart = loopEnd = null;
             loopSource = "disabled-hca-loop-preserve-duration";

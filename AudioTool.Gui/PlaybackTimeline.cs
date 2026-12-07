@@ -27,11 +27,14 @@ public sealed class PlaybackTimeline : Control
     public static readonly StyledProperty<double[]> PeaksProperty =
         AvaloniaProperty.Register<PlaybackTimeline, double[]>(nameof(Peaks), Array.Empty<double>());
 
-    private readonly Pen _gridPen = new(new SolidColorBrush(Color.FromRgb(44, 48, 52)), 1);
-    private readonly Pen _majorGridPen = new(new SolidColorBrush(Color.FromRgb(22, 25, 28)), 1);
-    private readonly Pen _wavePen = new(new SolidColorBrush(Color.FromRgb(25, 31, 38)), 1);
-    private readonly Pen _playheadPen = new(Brushes.White, 2);
-    private readonly Typeface _typeface = new("Inter");
+    public static readonly StyledProperty<int> SampleRateProperty =
+        AvaloniaProperty.Register<PlaybackTimeline, int>(nameof(SampleRate));
+
+    private static IBrush ThemeBrush(string key, IBrush fallback) =>
+        Application.Current?.Resources.TryGetResource(key, null, out var resource) == true && resource is IBrush brush
+            ? brush : fallback;
+
+    private static readonly Typeface RulerTypeface = new("avares://Avalonia.Fonts.Inter/Assets#Inter");
 
     public int TotalSamples
     {
@@ -69,6 +72,18 @@ public sealed class PlaybackTimeline : Control
         set => SetValue(PeaksProperty, value);
     }
 
+    public int SampleRate
+    {
+        get => GetValue(SampleRateProperty);
+        set => SetValue(SampleRateProperty, value);
+    }
+
+    internal static string FormatClock(double seconds)
+    {
+        var milliseconds = (long)Math.Round(seconds * 1000);
+        return $"{milliseconds / 60000}:{milliseconds / 1000 % 60:00}.{milliseconds % 1000:000}";
+    }
+
     public PlaybackTimeline()
     {
         ClipToBounds = true;
@@ -82,6 +97,7 @@ public sealed class PlaybackTimeline : Control
             LoopStartProperty,
             LoopEndProperty,
             HasLoopProperty,
+            SampleRateProperty,
             PeaksProperty);
     }
 
@@ -102,36 +118,22 @@ public sealed class PlaybackTimeline : Control
         var clipHeight = Math.Max(16, height - clipTop - 2);
         var clipRect = new Rect(0.5, clipTop, Math.Max(0, width - 1), clipHeight);
 
-        context.FillRectangle(new SolidColorBrush(Color.FromRgb(74, 74, 74)), new Rect(0, 0, width, rulerHeight));
+        context.FillRectangle(ThemeBrush("ControlBrush", Brushes.DimGray), new Rect(0, 0, width, rulerHeight));
         DrawRuler(context, width, rulerHeight, height);
-
-        context.FillRectangle(new SolidColorBrush(Color.FromRgb(83, 139, 226)), clipRect);
-        context.DrawRectangle(new Pen(new SolidColorBrush(Color.FromRgb(20, 36, 58)), 1), clipRect);
 
         DrawWaveform(context, clipRect);
 
         if (TotalSamples > 0)
         {
             var playheadX = SampleToX(PlayheadSample, width);
-            context.FillRectangle(new SolidColorBrush(Color.FromArgb(76, 255, 255, 255)), new Rect(0, clipTop, playheadX, clipHeight));
-            context.DrawLine(_playheadPen, new Point(playheadX, 0), new Point(playheadX, height));
+            context.FillRectangle(ThemeBrush("WaveOverlayBrush", Brushes.Transparent), new Rect(0, clipTop, Math.Clamp(playheadX, 0, width), clipHeight));
+            if (playheadX >= 0 && playheadX <= width)
+                context.DrawLine(new Pen(ThemeBrush("TextBrush", Brushes.White), 2), new Point(playheadX, 0), new Point(playheadX, height));
 
             if (HasLoop && LoopEnd > LoopStart)
             {
                 DrawLoopRegion(context, width, rulerHeight, clipTop, clipHeight);
             }
-        }
-
-        if (TotalSamples <= 0)
-        {
-            var text = new FormattedText(
-                "Sin audio cargado",
-                System.Globalization.CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight,
-                _typeface,
-                12,
-                new SolidColorBrush(Color.FromArgb(160, 255, 255, 255)));
-            context.DrawText(text, new Point(10, clipTop + clipHeight / 2 - text.Height / 2));
         }
     }
 
@@ -153,24 +155,29 @@ public sealed class PlaybackTimeline : Control
     private void DrawRuler(DrawingContext context, double width, double rulerHeight, double height)
     {
         const int majorDivisions = 4;
+        var gridPen = new Pen(ThemeBrush("DividerBrush", Brushes.Gray));
         var minorStep = Math.Max(6, width / 96);
         for (var x = 0.0; x <= width; x += minorStep)
         {
-            context.DrawLine(_gridPen, new Point(x, rulerHeight - 5), new Point(x, rulerHeight));
+            context.DrawLine(gridPen, new Point(x, rulerHeight - 5), new Point(x, rulerHeight));
         }
 
         for (var i = 0; i <= majorDivisions; i++)
         {
             var x = width * i / majorDivisions;
-            context.DrawLine(_majorGridPen, new Point(x, 0), new Point(x, height));
-            var label = TotalSamples <= 0 ? i.ToString() : Math.Round(TotalSamples * i / (double)majorDivisions).ToString("0");
+            context.DrawLine(gridPen, new Point(x, 0), new Point(x, height));
+            if (TotalSamples <= 0)
+                continue;
+
+            var sample = TotalSamples * (i / (double)majorDivisions);
+            var label = SampleRate > 0 ? FormatClock(sample / SampleRate) : $"{sample:0}";
             var text = new FormattedText(
                 label,
                 System.Globalization.CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight,
-                _typeface,
+                RulerTypeface,
                 10,
-                Brushes.Black);
+                ThemeBrush("MutedBrush", Brushes.White));
             context.DrawText(text, new Point(Math.Clamp(x + 3, 0, Math.Max(0, width - text.Width - 2)), 0));
         }
     }
@@ -178,22 +185,23 @@ public sealed class PlaybackTimeline : Control
     private void DrawWaveform(DrawingContext context, Rect clipRect)
     {
         var peaks = Peaks;
+        var wavePen = new Pen(ThemeBrush("AccentBrush", Brushes.MediumPurple));
         var centerY = clipRect.Center.Y;
         var maxHalfHeight = Math.Max(3, clipRect.Height * 0.38);
         if (peaks.Length == 0)
         {
-            context.DrawLine(_wavePen, new Point(clipRect.Left, centerY), new Point(clipRect.Right, centerY));
+            context.DrawLine(wavePen, new Point(clipRect.Left, centerY), new Point(clipRect.Right, centerY));
             return;
         }
 
         var columns = Math.Max(1, (int)Math.Floor(clipRect.Width));
         for (var i = 0; i < columns; i++)
         {
-            var peakIndex = Math.Clamp((int)Math.Floor(i / Math.Max(1, clipRect.Width) * peaks.Length), 0, peaks.Length - 1);
+            var peakIndex = Math.Clamp((int)(i / Math.Max(1, clipRect.Width) * peaks.Length), 0, peaks.Length - 1);
             var amplitude = Math.Clamp(peaks[peakIndex], 0, 1);
             var halfHeight = Math.Max(1, amplitude * maxHalfHeight);
             var x = clipRect.Left + i + 0.5;
-            context.DrawLine(_wavePen, new Point(x, centerY - halfHeight), new Point(x, centerY + halfHeight));
+            context.DrawLine(wavePen, new Point(x, centerY - halfHeight), new Point(x, centerY + halfHeight));
         }
     }
 
@@ -203,8 +211,8 @@ public sealed class PlaybackTimeline : Control
         var endX = SampleToX(LoopEnd, width);
         var rect = new Rect(startX, clipTop, Math.Max(1, endX - startX), clipHeight);
 
-        context.FillRectangle(new SolidColorBrush(Color.FromArgb(72, 89, 201, 242)), rect);
-        context.DrawRectangle(new Pen(new SolidColorBrush(Color.FromRgb(84, 193, 238)), 1), rect);
+        context.FillRectangle(ThemeBrush("WaveOverlayBrush", Brushes.Transparent), rect);
+        context.DrawRectangle(new Pen(ThemeBrush("AccentBrush", Brushes.MediumPurple)), rect);
 
         DrawLoopHandle(context, startX, rulerHeight, true);
         DrawLoopHandle(context, endX, rulerHeight, false);
@@ -212,7 +220,6 @@ public sealed class PlaybackTimeline : Control
 
     private static void DrawLoopHandle(DrawingContext context, double x, double rulerHeight, bool start)
     {
-        var brush = new SolidColorBrush(Color.FromRgb(84, 193, 238));
         var geometry = new StreamGeometry();
         using (var ctx = geometry.Open())
         {
@@ -231,8 +238,8 @@ public sealed class PlaybackTimeline : Control
             ctx.EndFigure(true);
         }
 
-        context.DrawGeometry(brush, null, geometry);
-        context.DrawLine(new Pen(brush, 1), new Point(x, rulerHeight), new Point(x, 1000));
+        context.DrawGeometry(ThemeBrush("AccentBrush", Brushes.MediumPurple), null, geometry);
+        context.DrawLine(new Pen(ThemeBrush("AccentBrush", Brushes.MediumPurple)), new Point(x, rulerHeight), new Point(x, 1000));
     }
 
     private double SampleToX(int sample, double width)

@@ -240,10 +240,13 @@ internal static partial class CriAcbCommands
             if (Index(selected, "CueIndex") is not int index || RowAt(cueTable, index) is null)
                 throw new InvalidDataException("CueIndex is invalid.");
             nameTable.Rows.Remove(selected);
-            cueTable.Rows.RemoveAt(index);
-            foreach (var row in nameTable.Rows)
-                if (Number(row, "CueIndex") is long other && other > index)
-                    UtfField.Set(row, "CueIndex", other - 1);
+            if (!nameTable.Rows.Any(row => Index(row, "CueIndex") == index))
+            {
+                cueTable.Rows.RemoveAt(index);
+                foreach (var row in nameTable.Rows)
+                    if (Number(row, "CueIndex") is long other && other > index)
+                        UtfField.Set(row, "CueIndex", other - 1);
+            }
             CriFiles.Write(target, SerializeNested(root, tables));
             return new { acb = target, deleted_name = name, cue_index = index, awb_payload_preserved = true };
         }

@@ -33,8 +33,9 @@ public static class CriCommands
         Dictionary<string, object?> metadata;
         if (data.AsSpan().StartsWith("AFS2"u8))
         {
-            var names = args.Get("acb") is { } acb ? CriAcbCommands.CueNames(CriFiles.Read(acb)) : null;
-            metadata = Metadata(Afs2Bank.Read(data), names);
+            var acb = args.Get("acb") is { } companion ? CriFiles.Read(companion) : null;
+            metadata = Metadata(Afs2Bank.Read(data), acb is null ? null : CriAcbCommands.CueNames(acb),
+                args.Has("include-duration") && acb is not null ? CriAcbCommands.Durations(acb) : null);
         }
         else
         {
@@ -127,7 +128,7 @@ public static class CriCommands
         return result;
     }
 
-    internal static Dictionary<string, object?> Metadata(Afs2Bank bank, Dictionary<uint, List<string>>? names)
+    internal static Dictionary<string, object?> Metadata(Afs2Bank bank, Dictionary<uint, List<string>>? names, Dictionary<uint, double>? durations = null)
     {
         var entries = bank.Entries.Select((entry, index) =>
         {
@@ -143,6 +144,8 @@ public static class CriCommands
                 item["cue_names"] = cues;
                 item["cue_count"] = cues.Count;
             }
+            if (durations?.TryGetValue(entry.Id, out var duration) == true)
+                item["duration"] = duration;
             return item;
         }).ToArray();
         return new()

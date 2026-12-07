@@ -11,52 +11,43 @@ It lets you browse and preview the audio stored in a bank, add, replace or remov
 
 ## How to use
 
-### 1. Open an audio bank
+### Open an audio bank
 
-Click **Browse** in the **1. Bank** section and select the ACB or AWB file you want to edit.
+Choose **File > Open…** or drop an ACB/AWB pair into the window. Opening either file looks for its companion. If it is missing, select it in the file picker.
 
-In **INAZUMA ELEVEN: Victory Road**, these files are located in:
+In **INAZUMA ELEVEN: Victory Road**, banks are found in `/data/common/sound_asset/`. Other Level-5 games may use locations such as `/data/nx/sound/`.
 
-```text
-/data/common/sound_asset/
-```
+### Find and listen to an entry
 
-Other Level-5 games may use different directories, such as:
+Search by name, alias, ID, or index. Double-click an entry to listen, or select it and press **Space**. Click the waveform to play from that point. Use **Original** and **Replacement** to compare the bank audio with a queued replacement.
 
-```text
-/data/nx/sound/
-```
+### Edit the bank
 
-Once the bank has loaded, LilacAT displays the audio entries it contains.
+Choose **Edit > Replace** with an entry selected, or drop audio onto that row. When dropping several files, choose the destination for each one before adding them. **Pending changes** lists the edits to be exported. Select an item to review it or remove it from the list.
 
-### 2. Find and preview an entry
+Click a queued replacement’s file to listen and edit its loop. Choose **Manual**, enter the start and end in samples, or drag the handles above the waveform. **Play loop** starts at the beginning of the loop range. In Settings, choose samples or minutes, seconds and milliseconds for the timeline and loop fields. Additional audio metadata, entry columns and the log are also available there. Choose one color with the theme color picker to derive the palette, or use **Reset settings** to restore the defaults. Drag entry rows or column headers in the table to change their saved order. When exporting HCA with a loop, the encoder may trim audio after the loop end.
 
-Select the entry you want to edit from the list. If you're not sure which one it is, click **Play** at the top of the window to listen to it first.
+### Save or export WAV
 
-Previewing the audio is a good way to make sure you're replacing the right entry.
+Choose **File > Save bank…** to export a modified ACB/AWB pair. You can add a new entry and edit existing entries in the same save. The exported bank becomes the working copy for further edits, and the original files are protected from overwrite. Output options are under **Settings > Export options**. Use **File > Export selection as WAV…** to extract the original audio from selected rows.
 
-### 3. Replace the audio
-
-In the **2. Entry** section, click **Replace** and choose the audio file you want to use. **WAV is recommended** for replacements.
-
-You can repeat this for other entries and export your changes together.
-
-### 4. Adjust the loop (optional)
-
-If the replacement needs to loop, open the **3. Loop** section and select **Manual** from the loop mode dropdown.
-
-- Drag the markers on the grey timeline to set the approximate start and end of the loop.
-- Use the fields below the timeline to fine-tune the exact sample positions.
-
-If you don't need a custom loop, you can skip this step.
-
-### 5. Export your changes
-
-Click **Export ACB/AWB**, choose an output folder, and LilacAT will generate the modified ACB/AWB files.
+| Shortcut | Action |
+| --- | --- |
+| Cmd/Ctrl + O | Open a bank |
+| Cmd/Ctrl + S | Save the bank |
+| Cmd/Ctrl + F | Focus search |
+| Cmd/Ctrl + , | Open Settings |
 
 ## Dependencies
-LilacAudioTool uses [FFmpeg](https://ffmpeg.org/ffmpeg.html) and [vgmstream](https://github.com/vgmstream/vgmstream) for audio conversion and playback. The app checks for these tools when it starts.
+LilacAudioTool uses [FFmpeg](https://ffmpeg.org/ffmpeg.html) and [vgmstream](https://github.com/vgmstream/vgmstream) for audio conversion and playback. The app checks for these tools when it starts. Python is no longer required.
 
+To build a self-contained distribution with the .NET SDK:
+
+```sh
+dotnet msbuild tools/Package.proj -p:RuntimeIdentifier=osx-arm64
+```
+
+Use `win-x64` for Windows. The output is in `dist/<runtime>`.
 
 ## Special thanks
 - **DaRk_Proaso** — testing, bug reports, and improvement suggestions.

@@ -11,31 +11,47 @@ internal static partial class CriAcbCommands
         if (!tables.TryGetValue("WaveformTable", out var waveform) || !tables.TryGetValue("CueTable", out var cue))
             return result;
 
-        var byIndex = new Dictionary<int, string>();
+        var byIndex = new Dictionary<int, List<string>>();
         if (tables.TryGetValue("CueNameTable", out var names))
             foreach (var row in names.Rows)
-                if (Index(row, "CueIndex") is int index && Field(row, "CueName")?.Value is string name)
-                    byIndex[index] = name;
+                if (Index(row, "CueIndex") is int index && Field(row, "CueName")?.Value is string { Length: > 0 } name)
+                {
+                    if (!byIndex.TryGetValue(index, out var aliases))
+                        byIndex[index] = aliases = [];
+                    aliases.Add(name);
+                }
 
         for (int cueIndex = 0; cueIndex < cue.Rows.Count; cueIndex++)
         {
             var row = cue.Rows[cueIndex];
-            var name = byIndex.GetValueOrDefault(cueIndex);
-            if (string.IsNullOrEmpty(name))
-                name = new[] { "Name", "CueName", "CueNameTable", "UserData" }
+            if (!byIndex.TryGetValue(cueIndex, out var aliases))
+                aliases = [new[] { "Name", "CueName", "CueNameTable", "UserData" }
                     .Select(key => Field(row, key)?.Value as string)
-                    .FirstOrDefault(value => !string.IsNullOrEmpty(value)) ?? $"Cue {cueIndex}";
+                    .FirstOrDefault(value => !string.IsNullOrEmpty(value)) ?? $"Cue {cueIndex}"];
             foreach (int waveformIndex in ResolveCueWaveforms(row, tables))
             {
                 if (WaveformAwbId(waveform.Rows[waveformIndex]) is not uint id)
                     continue;
                 if (!result.TryGetValue(id, out var existing))
                     result.Add(id, existing = []);
-                if (!existing.Contains(name))
-                    existing.Add(name);
+                foreach (var name in aliases)
+                    if (!existing.Contains(name))
+                        existing.Add(name);
             }
         }
         return result;
+    }
+
+    internal static Dictionary<uint, double> Durations(byte[] acb)
+    {
+        var durations = new Dictionary<uint, double>();
+        var tables = UtfTable.Read(acb).NestedTables();
+        if (tables.TryGetValue("WaveformTable", out var waveform))
+            foreach (var row in waveform.Rows)
+                if (WaveformAwbId(row) is uint id && Number(row, "NumSamples") is >= 0 and long samples &&
+                    Number(row, "SamplingRate") is > 0 and long rate)
+                    durations.TryAdd(id, samples / (double)rate);
+        return durations;
     }
 
     private static uint? WaveformAwbId(List<UtfField> wave)
