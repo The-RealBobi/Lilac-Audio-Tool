@@ -6,7 +6,7 @@
   <key>CFBundleDisplayName</key>
   <string>Lilac Audio Tool</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.the-realbobi.lilac-audio-tool</string>
+  <string>com.bobi.lat</string>
   <key>CFBundleExecutable</key>
   <string>AudioTool.Gui</string>
   <key>CFBundlePackageType</key>
@@ -24,27 +24,33 @@
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>LSItemContentTypes</key>
-      <array><string>io.github.the-realbobi.lilac-audio-tool.acb</string></array>
+      <array>
+        <string>com.bobi.lat.acb</string>
+        <string>io.github.the-realbobi.lilac-audio-tool.acb</string>
+      </array>
     </dict>
     <dict>
       <key>CFBundleTypeName</key><string>CRI AWB audio bank</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>LSItemContentTypes</key>
-      <array><string>io.github.the-realbobi.lilac-audio-tool.awb</string></array>
+      <array>
+        <string>com.bobi.lat.awb</string>
+        <string>io.github.the-realbobi.lilac-audio-tool.awb</string>
+      </array>
     </dict>
   </array>
   <key>UTImportedTypeDeclarations</key>
   <array>
     <dict>
-      <key>UTTypeIdentifier</key><string>io.github.the-realbobi.lilac-audio-tool.acb</string>
+      <key>UTTypeIdentifier</key><string>com.bobi.lat.acb</string>
       <key>UTTypeDescription</key><string>CRI ACB audio bank</string>
       <key>UTTypeConformsTo</key><array><string>public.data</string></array>
       <key>UTTypeTagSpecification</key>
       <dict><key>public.filename-extension</key><array><string>acb</string></array></dict>
     </dict>
     <dict>
-      <key>UTTypeIdentifier</key><string>io.github.the-realbobi.lilac-audio-tool.awb</string>
+      <key>UTTypeIdentifier</key><string>com.bobi.lat.awb</string>
       <key>UTTypeDescription</key><string>CRI AWB audio bank</string>
       <key>UTTypeConformsTo</key><array><string>public.data</string></array>
       <key>UTTypeTagSpecification</key>

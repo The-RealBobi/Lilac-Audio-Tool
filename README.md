@@ -13,7 +13,7 @@ It lets you browse and preview the audio stored in a bank, add, replace or remov
 
 ### Open an audio bank
 
-Choose **File > Open…** or drop an ACB/AWB pair into the window. Opening either file looks for its companion. If it is missing, select it in the file picker. In packaged builds, you can also right-click an ACB or AWB file and choose **Open with > Lilac Audio Tool** after launching Lilac once. Use **Settings** to choose Lilac as the default. Windows opens the system settings for you to finish choosing. On Linux, this requires a desktop environment with XDG MIME tools.
+Choose **File > Open…** or drop an ACB/AWB pair into the window. Opening either file looks for its companion. If it is missing, select it in the file picker. In packaged builds, you can also right-click an ACB or AWB file and choose **Open with > Lilac Audio Tool** after launching Lilac once. Lilac can become the default for unassigned types on startup. If another app is already the default, you can change it in **Settings**. Windows opens the system settings for you to finish choosing. On Linux, this requires a desktop environment with XDG MIME tools.
 
 In **INAZUMA ELEVEN: Victory Road**, banks are found in `/data/common/sound_asset/`. Other Level-5 games may use locations such as `/data/nx/sound/`.
 

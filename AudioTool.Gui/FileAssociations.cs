@@ -12,14 +12,17 @@ namespace Level5.AudioTool.Gui;
 internal static class FileAssociations
 {
     private const string ApplicationName = "Lilac Audio Tool";
-    private const string BundleIdentifier = "io.github.the-realbobi.lilac-audio-tool";
+    private const string BundleIdentifier = "com.bobi.lat";
     private const string DesktopFile = BundleIdentifier + ".desktop";
+    private const string PreviousBundleIdentifier = "io.github.the-realbobi.lilac-audio-tool";
+    private const string PreviousDesktopFile = PreviousBundleIdentifier + ".desktop";
     private const string AcbMime = "application/x-cri-acb";
     private const string AwbMime = "application/x-cri-afs2";
     private const string WindowsCapabilities = @"Software\LilacAudioTool\Capabilities";
     private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
     private const string CoreServices = "/System/Library/Frameworks/CoreServices.framework/CoreServices";
     private const uint AllRoles = uint.MaxValue;
+    private const uint Utf8 = 0x08000100;
     private static readonly string[] Extensions = [".acb", ".awb"];
 
     internal static bool IsBankPath(string? path) =>
@@ -48,7 +51,14 @@ internal static class FileAssociations
         if (OperatingSystem.IsWindows())
             RegisterWindows(executable);
         else if (OperatingSystem.IsLinux())
+        {
             RegisterLinux(executable);
+            SetLinuxDefaults(onlyUnclaimed: true);
+        }
+        else if (OperatingSystem.IsMacOS() && CanConfigure)
+        {
+            SetMacDefaults(onlyUnclaimed: true);
+        }
     }
 
     internal static void SetDefault()
@@ -64,18 +74,12 @@ internal static class FileAssociations
         }
         else if (OperatingSystem.IsMacOS())
         {
-            SetMacDefaults();
+            SetMacDefaults(onlyUnclaimed: false);
         }
         else if (OperatingSystem.IsLinux())
         {
             RegisterLinux(executable);
-            ApplyDefaults(extension =>
-            {
-                string type = extension == ".acb" ? AcbMime : AwbMime;
-                RunXdgMime("default", DesktopFile, type);
-                if (RunXdgMime("query", "default", type) != DesktopFile)
-                    throw new IOException($"The desktop did not select Lilac as the default application for {type}.");
-            });
+            SetLinuxDefaults(onlyUnclaimed: false);
         }
         else
         {
@@ -99,6 +103,7 @@ internal static class FileAssociations
         capabilities.SetValue("ApplicationName", ApplicationName);
         capabilities.SetValue("ApplicationDescription", "Open and edit CRI audio banks.");
         using RegistryKey associations = capabilities.CreateSubKey("FileAssociations");
+        using RegistryKey mergedClasses = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Default);
         foreach (string extension in Extensions)
         {
             string progId = "LilacAudioTool" + extension.ToUpperInvariant();
@@ -108,6 +113,14 @@ internal static class FileAssociations
                 open.SetValue("", command);
             using (RegistryKey openWith = classes.CreateSubKey($@"{extension}\OpenWithProgids"))
                 openWith.SetValue(progId, Array.Empty<byte>(), RegistryValueKind.None);
+
+            // The extension fallback is subordinate to an explicit Windows default.
+            using RegistryKey? existing = mergedClasses.OpenSubKey(extension);
+            if (string.IsNullOrEmpty(existing?.GetValue("") as string))
+            {
+                using RegistryKey fallback = classes.CreateSubKey(extension);
+                fallback.SetValue("", progId);
+            }
             supportedTypes.SetValue(extension, "");
             associations.SetValue(extension, progId);
         }
@@ -182,6 +195,21 @@ internal static class FileAssociations
         }
     }
 
+    private static void SetLinuxDefaults(bool onlyUnclaimed)
+    {
+        ApplyDefaults(extension =>
+        {
+            string type = extension == ".acb" ? AcbMime : AwbMime;
+            string current = RunXdgMime("query", "default", type);
+            if (current == DesktopFile || (onlyUnclaimed && current.Length > 0 && current != PreviousDesktopFile))
+                return;
+
+            RunXdgMime("default", DesktopFile, type);
+            if (RunXdgMime("query", "default", type) != DesktopFile)
+                throw new IOException($"The desktop did not select Lilac as the default application for {type}.");
+        });
+    }
+
     private static string RunXdgMime(params string[] args) => RunDesktopTool("xdg-mime", args);
 
     private static string RunDesktopTool(string name, params string[] args)
@@ -200,7 +228,7 @@ internal static class FileAssociations
         return stdout.GetAwaiter().GetResult().Trim();
     }
 
-    private static void SetMacDefaults()
+    private static void SetMacDefaults(bool onlyUnclaimed)
     {
         IntPtr bundleId = CFBundleGetIdentifier(CFBundleGetMainBundle());
         if (bundleId == IntPtr.Zero)
@@ -208,12 +236,25 @@ internal static class FileAssociations
 
         ApplyDefaults(extension =>
         {
-            IntPtr typeId = CFStringCreateWithCString(IntPtr.Zero, BundleIdentifier + extension, 0x08000100);
+            IntPtr typeId = CopyMacBankType(extension);
             if (typeId == IntPtr.Zero)
                 throw new IOException($"Could not create the macOS type identifier for {extension}.");
 
             try
             {
+                IntPtr current = LSCopyDefaultRoleHandlerForContentType(typeId, AllRoles);
+                if (current != IntPtr.Zero)
+                {
+                    IntPtr previousBundle = CFStringCreateWithCString(IntPtr.Zero, PreviousBundleIdentifier, Utf8);
+                    bool keepCurrent = CFEqual(current, bundleId) ||
+                        (onlyUnclaimed && (previousBundle == IntPtr.Zero || !CFEqual(current, previousBundle)));
+                    if (previousBundle != IntPtr.Zero)
+                        CFRelease(previousBundle);
+                    CFRelease(current);
+                    if (keepCurrent)
+                        return;
+                }
+
                 int status = LSSetDefaultRoleHandlerForContentType(typeId, AllRoles, bundleId);
                 if (status != 0)
                     throw new IOException($"Launch Services could not set the {extension} default (OSStatus {status}).");
@@ -234,6 +275,38 @@ internal static class FileAssociations
                 CFRelease(typeId);
             }
         });
+    }
+
+    private static IntPtr CopyMacBankType(string extension)
+    {
+        IntPtr tagKind = CFStringCreateWithCString(IntPtr.Zero, "public.filename-extension", Utf8);
+        IntPtr tag = CFStringCreateWithCString(IntPtr.Zero, extension[1..], Utf8);
+        IntPtr previousType = CFStringCreateWithCString(IntPtr.Zero, PreviousBundleIdentifier + extension, Utf8);
+        try
+        {
+            // Launch Services can still prefer the previous UTI after an upgrade.
+            if (tagKind != IntPtr.Zero && tag != IntPtr.Zero && previousType != IntPtr.Zero)
+            {
+                IntPtr preferred = UTTypeCreatePreferredIdentifierForTag(tagKind, tag, IntPtr.Zero);
+                if (preferred != IntPtr.Zero)
+                {
+                    if (CFEqual(preferred, previousType))
+                        return preferred;
+                    CFRelease(preferred);
+                }
+            }
+
+            return CFStringCreateWithCString(IntPtr.Zero, BundleIdentifier + extension, Utf8);
+        }
+        finally
+        {
+            if (tagKind != IntPtr.Zero)
+                CFRelease(tagKind);
+            if (tag != IntPtr.Zero)
+                CFRelease(tag);
+            if (previousType != IntPtr.Zero)
+                CFRelease(previousType);
+        }
     }
 
     private static void ApplyDefaults(Action<string> apply)
@@ -280,6 +353,9 @@ internal static class FileAssociations
 
     [DllImport(CoreFoundation)]
     private static extern void CFRelease(IntPtr value);
+
+    [DllImport(CoreServices)]
+    private static extern IntPtr UTTypeCreatePreferredIdentifierForTag(IntPtr tagKind, IntPtr tag, IntPtr conformsTo);
 
     [DllImport(CoreServices)]
     private static extern int LSSetDefaultRoleHandlerForContentType(IntPtr typeId, uint roles, IntPtr handlerBundleId);
