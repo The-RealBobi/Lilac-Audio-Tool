@@ -3,6 +3,10 @@
     <Root>$(MSBuildThisFileDirectory)..</Root>
     <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
     <PackageDir>$([System.IO.Path]::GetFullPath('$(Root)/dist/$(RuntimeIdentifier)'))</PackageDir>
+    <IsMacPackage>$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-'))</IsMacPackage>
+    <MacContents>$(PackageDir)/Lilac Audio Tool.app/Contents</MacContents>
+    <AppDir Condition="'$(IsMacPackage)' == 'true'">$(MacContents)/MacOS</AppDir>
+    <AppDir Condition="'$(AppDir)' == ''">$(PackageDir)</AppDir>
   </PropertyGroup>
   <Target Name="Package">
     <Error Condition="'$(RuntimeIdentifier)' == ''" Text="Specify -p:RuntimeIdentifier, for example osx-arm64 or win-x64." />
@@ -11,11 +15,25 @@
              Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=true" />
     <MSBuild Projects="$(Root)/AudioTool.Gui/AudioTool.Gui.csproj"
              Targets="Publish"
-             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=true;PublishDir=$(PackageDir)/;DebugSymbols=false;DebugType=None" />
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=true;PublishDir=$(AppDir)/;DebugSymbols=false;DebugType=None" />
     <MSBuild Projects="$(Root)/tools/CriHcaTool/CriHcaTool.csproj"
              Targets="Publish"
-             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=true;PublishDir=$(PackageDir)/tools/CriHcaToolRuntime/;DebugSymbols=false;DebugType=None" />
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=true;PublishDir=$(AppDir)/tools/CriHcaToolRuntime/;DebugSymbols=false;DebugType=None" />
     <Copy SourceFiles="$(Root)/README.md;$(Root)/LICENSE.md" DestinationFolder="$(PackageDir)" />
-    <Copy SourceFiles="$(Root)/CHANGELOG.md" DestinationFolder="$(PackageDir)" Condition="Exists('$(Root)/CHANGELOG.md')" />
+    <CallTarget Targets="WriteMacBundle" Condition="'$(IsMacPackage)' == 'true'" />
+  </Target>
+  <Target Name="WriteMacBundle">
+    <GetAssemblyIdentity AssemblyFiles="$(AppDir)/AudioTool.Gui.dll">
+      <Output TaskParameter="Assemblies" ItemName="GuiAssembly" />
+    </GetAssemblyIdentity>
+    <PropertyGroup>
+      <BundleVersion>$([System.Version]::Parse('%(GuiAssembly.Version)').ToString(3))</BundleVersion>
+    </PropertyGroup>
+    <Copy SourceFiles="$(Root)/AudioTool.Gui/Assets/MacInfo.plist" DestinationFiles="$(MacContents)/Info.plist" />
+    <XmlPoke XmlInputPath="$(MacContents)/Info.plist"
+             Query="/plist/dict/key[.='CFBundleShortVersionString' or .='CFBundleVersion']/following-sibling::string[1]"
+             Value="$(BundleVersion)" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+          Command="codesign --force --deep --sign - &quot;$(MacContents)/..&quot;" />
   </Target>
 </Project>

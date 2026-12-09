@@ -13,7 +13,7 @@ It lets you browse and preview the audio stored in a bank, add, replace or remov
 
 ### Open an audio bank
 
-Choose **File > Open…** or drop an ACB/AWB pair into the window. Opening either file looks for its companion. If it is missing, select it in the file picker.
+Choose **File > Open…** or drop an ACB/AWB pair into the window. Opening either file looks for its companion. If it is missing, select it in the file picker. In packaged builds, you can also right-click an ACB or AWB file and choose **Open with > Lilac Audio Tool** after launching Lilac once. Use **Settings** to choose Lilac as the default. Windows opens the system settings for you to finish choosing. On Linux, this requires a desktop environment with XDG MIME tools.
 
 In **INAZUMA ELEVEN: Victory Road**, banks are found in `/data/common/sound_asset/`. Other Level-5 games may use locations such as `/data/nx/sound/`.
 
@@ -29,7 +29,7 @@ Click a queued replacement’s file to listen and edit its loop. Choose **Manual
 
 ### Save or export WAV
 
-Choose **File > Save bank…** to export a modified ACB/AWB pair. You can add a new entry and edit existing entries in the same save. The exported bank becomes the working copy for further edits, and the original files are protected from overwrite. Output options are under **Settings > Export options**. Use **File > Export selection as WAV…** to extract the original audio from selected rows.
+Choose **File > Save bank…** to export a modified ACB/AWB pair. You can add a new entry and edit existing entries in the same save. The exported bank becomes the working copy for further edits. To overwrite the original pair in its folder, turn off the export suffix in Settings and confirm the replacement. Output options are under **Settings > Export options**. Use **File > Export selection as WAV…** to extract the original audio from selected rows.
 
 | Shortcut | Action |
 | --- | --- |
@@ -47,7 +47,7 @@ To build a self-contained distribution with the .NET SDK:
 dotnet msbuild tools/Package.proj -p:RuntimeIdentifier=osx-arm64
 ```
 
-Use `win-x64` for Windows. The output is in `dist/<runtime>`.
+Use `win-x64` for Windows or `linux-x64` for Linux. The output is in `dist/<runtime>`. On macOS, move **Lilac Audio Tool.app** to Applications before setting file associations. On Windows and Linux, extract to a folder you can keep in place.
 
 ## Special thanks
 - **DaRk_Proaso** — testing, bug reports, and improvement suggestions.

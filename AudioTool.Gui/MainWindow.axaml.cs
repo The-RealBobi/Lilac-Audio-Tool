@@ -80,7 +80,11 @@ public sealed partial class MainWindow : Window
     private RedirectEntryRequest? _redirectEntryRequest;
     private readonly List<CueAction> _pendingCueActions = [];
 
-    public MainWindow()
+    public MainWindow() : this(restorePreviousBank: true)
+    {
+    }
+
+    internal MainWindow(bool restorePreviousBank)
     {
         InitializeComponent();
         ApplyLocalization();
@@ -106,7 +110,8 @@ public sealed partial class MainWindow : Window
         AppendLog(UiText.Current.AudioRoot(_audioRoot));
         AppendLog(UiText.Current.DataRoot(_dataRoot));
         AppendLog(UiText.Current.PreferencesPath(_preferencesPath));
-        _ = RestorePreviousSessionAsync();
+        bankActivation = restorePreviousBank ? RestorePreviousSessionAsync() : Task.CompletedTask;
+        associationRegistration = RegisterFileAssociationsAsync();
         _ = EnsurePluginsAsync();
     }
 
@@ -251,6 +256,7 @@ public sealed partial class MainWindow : Window
         }};
         var apply = new Button { Content = strings.Accept, IsDefault = true };
         var dialog = CreateOptionsDialog(strings.Settings, content, apply, strings.Cancel);
+        AddAssociationSettings(content, dialog);
         foreach (var column in columns)
             column.IsCheckedChanged += (_, _) => apply.IsEnabled = columns.Any(item => item.IsChecked == true);
         apply.Click += (_, _) => dialog.Close(true);
@@ -323,6 +329,7 @@ public sealed partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        isBankActivationClosed = true;
         SavePreferences();
         StopPlayback();
         _soundFlowPlayer.Dispose();
@@ -667,10 +674,19 @@ public sealed partial class MainWindow : Window
 
         var targetAcb = BuildExportPath(outputDirectory, _sourceAcbPath, ".acb");
         var targetAwb = BuildExportPath(outputDirectory, _sourceAwbPath, ".awb");
-        if (new[] { targetAcb, targetAwb }.Any(target =>
-            IsSamePath(target, _sourceAcbPath) || IsSamePath(target, _sourceAwbPath)))
+        bool replacesAcb = IsSamePath(targetAcb, _sourceAcbPath);
+        bool replacesAwb = IsSamePath(targetAwb, _sourceAwbPath);
+        if (replacesAcb != replacesAwb ||
+            IsSamePath(targetAcb, _sourceAwbPath) || IsSamePath(targetAwb, _sourceAcbPath))
         {
             ShowStatus(UiText.Current.OutputMatchesSource);
+            return false;
+        }
+
+        if (replacesAcb && (new FileInfo(targetAcb).LinkTarget is not null || new FileInfo(targetAwb).LinkTarget is not null))
+        {
+            ShowStatus(Local("Could not overwrite a bank that uses file links.",
+                "No se puede sobrescribir un banco que usa enlaces de archivo."));
             return false;
         }
 
@@ -682,6 +698,10 @@ public sealed partial class MainWindow : Window
             return false;
 
         if (!await PrepareOverwriteAsync(targetAcb, targetAwb))
+            return false;
+
+        using FileStream? saveLock = TryLockExportDirectory(outputDirectory);
+        if (saveLock is null)
             return false;
 
         OutputDirectoryTextBox.Text = outputDirectory;
@@ -1520,6 +1540,9 @@ public sealed partial class MainWindow : Window
         var stem = Path.GetFileNameWithoutExtension(sourcePath);
         if (_useModSuffix && !stem.EndsWith(".mod", StringComparison.OrdinalIgnoreCase))
             stem += ".mod";
+        string sourceExtension = Path.GetExtension(sourcePath);
+        if (sourceExtension.Equals(extension, StringComparison.OrdinalIgnoreCase))
+            extension = sourceExtension;
         return Path.Combine(outputDirectory, stem + extension);
     }
 
@@ -2588,7 +2611,7 @@ public sealed partial class MainWindow : Window
             Cancel = "Cancelar",
             OverwriteCancelled = "Exportación cancelada: la salida ya existe.",
             BankListsClearedForBankChange = "Listas limpiadas al cambiar de banco ACB/AWB.",
-            OutputMatchesSource = "La salida coincide con el banco original. Elige otra carpeta o activa el sufijo .mod para no sobrescribir la fuente.",
+            OutputMatchesSource = "Para sobrescribir el banco original, sustituye juntos los archivos ACB y AWB.",
             NoAvailableReplacementEntry = "No hay más entradas disponibles en la lista cargada.",
             Unknown = "desconocido",
             PluginCheckFailed = "No se pudieron comprobar las herramientas de audio.",
@@ -2680,7 +2703,7 @@ public sealed partial class MainWindow : Window
             Cancel = "Cancel",
             OverwriteCancelled = "Export cancelled: output already exists.",
             BankListsClearedForBankChange = "Lists cleared after changing the ACB/AWB bank.",
-            OutputMatchesSource = "The output path matches the original bank. Choose another folder or keep the .mod suffix to avoid overwriting the source.",
+            OutputMatchesSource = "To overwrite the original bank, replace its ACB and AWB files together.",
             NoAvailableReplacementEntry = "There are no more available entries in the loaded list.",
             Unknown = "unknown",
             PluginCheckFailed = "Audio tools could not be checked.",

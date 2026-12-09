@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -478,6 +480,26 @@ public sealed partial class MainWindow
     {
         if (File.Exists(path)) OpenWithSystemPlayer(path);
         else ShowStatus(UiText.Current.AudioMissing(path));
+    }
+
+    private FileStream? TryLockExportDirectory(string outputDirectory)
+    {
+        string directory = ResolveDirectoryPath(new DirectoryInfo(outputDirectory));
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+            directory = directory.ToUpperInvariant();
+        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(directory)));
+        string locks = Directory.CreateDirectory(Path.Combine(_dataRoot, "save-locks")).FullName;
+        try
+        {
+            return File.Open(Path.Combine(locks, key), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException exception)
+        {
+            ShowStatus(Local("Could not lock the export folder for saving.",
+                "No se pudo reservar la carpeta para guardar el banco."));
+            AppendLog(exception.Message);
+            return null;
+        }
     }
 
     private static void PublishExport(DirectoryInfo stage, string outputDirectory)
