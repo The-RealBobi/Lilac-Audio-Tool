@@ -332,6 +332,7 @@ public sealed partial class MainWindow : Window
         isBankActivationClosed = true;
         SavePreferences();
         StopPlayback();
+        ReleaseStreamingPreview();
         _soundFlowPlayer.Dispose();
         ClearSessionTemporaryFiles();
         base.OnClosed(e);
@@ -404,8 +405,9 @@ public sealed partial class MainWindow : Window
                 if (result.ExitCode != 0)
                 {
                     AppendLog(result.CombinedOutput);
-                    ShowStatus(Local($"Could not export {entry.PrimaryCue}. See the log.",
-                        $"No se pudo exportar {entry.PrimaryCue}. Consulta el registro."));
+                    ShowStatus(result.MissingHcaKey ? HcaKeyRequiredMessage() :
+                        Local($"Could not export {entry.PrimaryCue}. See the log.",
+                            $"No se pudo exportar {entry.PrimaryCue}. Consulta el registro."));
                     return;
                 }
 
@@ -461,7 +463,7 @@ public sealed partial class MainWindow : Window
         await RunBusyAsync(async () =>
         {
             ShowStatus(Local("Reading bank…", "Leyendo banco…"));
-            var result = await RunAudioCommandAsync(["inspect", awb, "--acb", acb, "--include-duration"]);
+            var result = await RunAudioCommandAsync(["inspect", awb, "--acb", acb, "--include-duration", "--entry-list"]);
             if (result.ExitCode != 0)
             {
                 AppendLog(result.CombinedOutput);
@@ -549,6 +551,8 @@ public sealed partial class MainWindow : Window
         var previewDirectory = Path.Combine(_dataRoot, "work", "preview");
         await RunBusyAsync(async () =>
         {
+            if (await OpenOriginalStreamAsync(entry, autoPlay))
+                return;
             Directory.CreateDirectory(previewDirectory);
             var previewArgs = new List<string>
             {
@@ -569,8 +573,11 @@ public sealed partial class MainWindow : Window
             if (result.ExitCode != 0)
             {
                 AppendLog(result.CombinedOutput);
-                ShowStatus(Local("Could not load the selected audio. See the log.",
-                    "No se pudo cargar el audio seleccionado. Consulta el registro."));
+                if (result.MissingHcaKey)
+                    ClearPreview();
+                ShowStatus(result.MissingHcaKey ? HcaKeyRequiredMessage() :
+                    Local("Could not load the selected audio. See the log.",
+                        "No se pudo cargar el audio seleccionado. Consulta el registro."));
                 return;
             }
 
@@ -605,6 +612,10 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    private static string HcaKeyRequiredMessage() => Local(
+        "This audio needs the game's HCA key. Place its .hcakey file beside the AWB.",
+        "Este audio necesita la clave HCA del juego. Coloca su archivo .hcakey junto al AWB.");
+
     private void ApplyPreviewLoop(PreviewReport preview)
     {
         if (preview.Loop is null || _wavSamples <= 0)
@@ -633,13 +644,13 @@ public sealed partial class MainWindow : Window
     {
         if (_busy)
             return;
-        if (_soundFlowPlayer.IsActive || _playbackProcess is not null && !_playbackProcess.HasExited)
+        if (streamSeek is not null || _soundFlowPlayer.IsActive || _playbackProcess is not null && !_playbackProcess.HasExited)
         {
             StopPlayback();
             return;
         }
 
-        if (_playerSourcePath is { } path && File.Exists(path))
+        if (streamingPreview is not null || _playerSourcePath is { } path && File.Exists(path))
             await StartPlaybackAsync();
         else if (AwbEntriesGrid.SelectedItem is AwbEntryViewModel entry)
             await PreviewAwbEntryAsync(entry, autoPlay: true);
@@ -1749,6 +1760,7 @@ public sealed partial class MainWindow : Window
     private void SetPlayerSource(string path)
     {
         StopPlayback();
+        ReleaseStreamingPreview();
         _playerSourcePath = path;
         _playbackBaseSample = 0;
         _playbackEndSample = _wavSamples;
@@ -1762,6 +1774,11 @@ public sealed partial class MainWindow : Window
 
     private async Task PlaySampleRangeAsync(int startSample, bool loops)
     {
+        if (streamingPreview is { } stream)
+        {
+            await PlayStreamingAsync(stream, startSample, loops);
+            return;
+        }
         if (_playerSourcePath is not { } source || !File.Exists(source) || _wavSamples <= 0 || _wavSampleRate <= 0)
             return;
 
@@ -1870,6 +1887,12 @@ public sealed partial class MainWindow : Window
     private void StopPlayback()
     {
         _playbackRequest++;
+        if (streamSeek is not null)
+        {
+            streamSeek.Cancel();
+            ShowStatus("");
+        }
+        streamBufferWait?.Cancel();
         _playbackTimer.Stop();
         _soundFlowPlayer.Stop();
         if (_playbackProcess is not null)
@@ -1920,6 +1943,15 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (streamingPreview is { } stream)
+        {
+            if (stream.DecodeError is { } error)
+                ReportStreamFailure(error);
+            else if (_soundFlowPlayer.StreamingPendingFrame is >= 0 and var requested)
+                ResumeStreamBuffer(stream, requested);
+            UpdatePlaybackVisuals();
+            return;
+        }
         if (!_playbackLoops && CurrentPlaybackPosition().TotalSeconds >= AudioDuration().TotalSeconds)
         {
             StopPlayback();
@@ -1936,6 +1968,8 @@ public sealed partial class MainWindow : Window
 
     private int CurrentPlaybackSample()
     {
+        if (_soundFlowPlayer.StreamingPosition is { } position)
+            return position / Math.Max(1, _wavChannels);
         if (_wavSampleRate <= 0)
         {
             return _playbackBaseSample;
@@ -2053,7 +2087,7 @@ public sealed partial class MainWindow : Window
         RemoveChangeButton.IsEnabled = RemoveReplacementMenuItem.IsEnabled =
             enabled && ReplacementQueueGrid.SelectedItem is not null;
         ClearReplacementsMenuItem.IsEnabled = enabled && HasPendingChanges;
-        PlaybackButton.IsEnabled = enabled && (entry is not null || _playerSourcePath is not null);
+        PlaybackButton.IsEnabled = enabled && (entry is not null || _playerSourcePath is not null || streamingPreview is not null);
         var substitution = _loopEditorItem is not null;
         OriginalButton.Classes.Set("source-active", !substitution);
         ReplacementButton.Classes.Set("source-active", substitution);
@@ -2392,8 +2426,12 @@ public sealed partial class MainWindow : Window
             {
                 return new ProcessResult(0, CriCommands.Run(arguments, _audioRoot, _dataRoot), "");
             }
+            catch (HcaKeyUnavailableException exception)
+            {
+                return new ProcessResult(1, "", exception.Message, MissingHcaKey: true);
+            }
             catch (Exception exception) when (exception is IOException or ArgumentException or InvalidOperationException
-                or FormatException or OverflowException or System.ComponentModel.Win32Exception or HttpRequestException
+                or InvalidDataException or FormatException or OverflowException or System.ComponentModel.Win32Exception or HttpRequestException
                 or JsonException or UnauthorizedAccessException or NotSupportedException)
             {
                 return new ProcessResult(1, "", exception.Message);
@@ -2495,7 +2533,7 @@ public sealed partial class MainWindow : Window
         _log.AppendLine($"[{DateTime.Now:HH:mm:ss}] {text.Trim()}");
     }
 
-    private sealed record ProcessResult(int ExitCode, string Stdout, string Stderr)
+    private sealed record ProcessResult(int ExitCode, string Stdout, string Stderr, bool MissingHcaKey = false)
     {
         public string CombinedOutput => string.Join(Environment.NewLine, new[] { Stdout, Stderr }.Where(static value => !string.IsNullOrWhiteSpace(value)));
     }

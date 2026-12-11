@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using AudioTool.Core.Playback;
+using Level5.AudioTool.Core.Cri;
 using SoundFlow.Abstracts.Devices;
 using SoundFlow.Backends.MiniAudio;
 using SoundFlow.Backends.MiniAudio.Devices;
@@ -18,6 +19,10 @@ internal sealed class SoundFlowPreviewPlayer : IDisposable
     private SoundPlayer? _player;
     private StreamDataProvider? _provider;
     private FileStream? _stream;
+    private StreamingSoundData? streaming;
+
+    internal int? StreamingPosition => streaming?.Position;
+    internal int StreamingPendingFrame => streaming?.PendingFrame ?? -1;
     private AudioFormat _format;
 
     public bool IsActive => _player is not null;
@@ -80,6 +85,34 @@ internal sealed class SoundFlowPreviewPlayer : IDisposable
         }
     }
 
+    internal bool TryPlay(CriStreamingPreview source, int startFrame, int? loopStart, int endFrame, out string? error)
+    {
+        Stop();
+        try
+        {
+            EnsureDevice(source.SampleRate, source.Channels);
+            if (_engine is null || _device is null)
+                throw new InvalidOperationException("SoundFlow is not initialized.");
+
+            streaming = new StreamingSoundData(source, startFrame, loopStart, endFrame);
+            _player = new SoundPlayer(_engine, _format, streaming);
+            _device.MasterMixer.AddComponent(_player);
+            if (startFrame > 0)
+                _player.Seek(AudioSampleUnits.ToInterleavedSampleOffset(startFrame, source.Channels));
+            _player.Play();
+            if (_player.State != PlaybackState.Playing)
+                throw new InvalidOperationException($"SoundFlow did not enter playback state ({_player.State}).");
+            error = null;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Stop();
+            error = exception.Message;
+            return false;
+        }
+    }
+
     public void Stop()
     {
         try
@@ -101,6 +134,8 @@ internal sealed class SoundFlowPreviewPlayer : IDisposable
         {
             _player?.Dispose();
             _provider?.Dispose();
+            streaming?.Dispose();
+            streaming = null;
             _stream?.Dispose();
             _player = null;
             _provider = null;

@@ -65,6 +65,7 @@ public sealed partial class MainWindow
     private void ClearPreview()
     {
         StopPlayback();
+        ReleaseStreamingPreview();
         _previewEntryId = null;
         _loopEditorItem = null;
         _playerSourcePath = null;

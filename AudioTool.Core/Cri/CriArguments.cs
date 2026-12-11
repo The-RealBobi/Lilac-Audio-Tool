@@ -6,7 +6,7 @@ internal sealed class CriArguments
 {
     private static readonly HashSet<string> Flags =
     [
-        "summary", "include-duration", "no-loop", "no-vgmstream-download", "no-ffmpeg-download",
+        "summary", "entry-list", "include-duration", "no-loop", "no-vgmstream-download", "no-ffmpeg-download",
         "keep-hca", "match-original-hca-profile", "memory", "patch-cue-lengths", "allow-hca-loop-trim"
     ];
     private readonly List<string> _positions = [];

@@ -111,12 +111,20 @@ internal static class CriAudioCommands
     private static object Preview(CriArguments args, CriAudioTools tools)
     {
         string source = args.Position(0);
-        var bank = Afs2Bank.Read(CriFiles.Read(source));
-        var (index, entry) = Select(bank, args.Int("id"), args.Int("index"));
+        var (bank, index, entry) = ReadPreviewEntry(source, args.Int("id"), args.Int("index"));
         var acbEntry = args.Get("acb") is { } acb ? CriAcbCommands.EntryInfo(CriFiles.Read(acb), entry.Id) : null;
         var sha1 = Convert.ToHexString(SHA1.HashData(entry.Data)).ToLowerInvariant();
+        bool keyedHca = entry.Extension == ".hca" && HcaHeader.UsesExternalKey(entry.Data);
+        byte[]? keyFile = keyedHca ? ReadHcaKeyFile(source) : null;
+        string cacheKey = sha1;
+        if (keyedHca)
+        {
+            string keyHash = keyFile is null ? "auto" : Convert.ToHexString(SHA256.HashData(keyFile));
+            cacheKey = $"{sha1}-hca-{bank.Subkey:X4}-{keyHash}";
+        }
+
         Directory.CreateDirectory(args.Require("output"));
-        var cache = Directory.CreateDirectory(Path.Combine(args.DataRoot, ".cache", "previews", sha1)).FullName;
+        var cache = Directory.CreateDirectory(Path.Combine(args.DataRoot, ".cache", "previews", cacheKey)).FullName;
         var entryPath = Path.Combine(cache, "entry" + entry.Extension);
         var wavPath = Path.Combine(cache, "preview.wav");
         var infoPath = Path.Combine(cache, "preview.info.json");
@@ -134,7 +142,14 @@ internal static class CriAudioCommands
                 if (entry.Extension is not (".hca" or ".adx"))
                     throw new InvalidDataException($"Preview is not supported for AWB entry type {entry.Extension}.");
                 var vgm = tools.Vgmstream(download: false);
-                if (vgm.Path is not null)
+                if (keyedHca)
+                {
+                    if (vgm.Path is null)
+                        throw new IOException("vgmstream is required to decode keyed HCA audio.");
+                    DecodeKeyedHca(vgm.Path, decoded, work.Path, bank, entry, keyFile, args.DataRoot, source);
+                    decoder = "vgmstream";
+                }
+                else if (vgm.Path is not null)
                 {
                     try
                     {
@@ -165,6 +180,92 @@ internal static class CriAudioCommands
             extracted = entryPath, wav = wavPath, decoder, acb_entry = acbEntry, cached, wav_info = metadata,
             loop = acbEntry?.GetValueOrDefault("loop"), sample_count = acbEntry?.GetValueOrDefault("sample_count"),
             sample_rate = acbEntry?.GetValueOrDefault("sample_rate") };
+    }
+
+    internal static byte[]? ReadHcaKeyFile(string awbPath)
+    {
+        string awb = Path.GetFullPath(awbPath);
+        string keyPath = Path.ChangeExtension(awb, ".hcakey");
+        string folderKey = Path.Combine(Path.GetDirectoryName(awb)!, ".hcakey");
+        if (!File.Exists(keyPath))
+        {
+            if (!File.Exists(folderKey))
+                return null;
+            keyPath = folderKey;
+        }
+
+        using var key = File.OpenRead(keyPath);
+        if (key.Length is <= 0 or > 20)
+            throw new InvalidDataException("Invalid .hcakey file length.");
+        byte[] data = new byte[key.Length];
+        key.ReadExactly(data);
+        return data;
+    }
+
+    private static void DecodeKeyedHca(string decoder, string wavPath, string directory, Afs2Bank bank,
+        Afs2Entry entry, byte[]? keyFile, string dataRoot, string bankPath)
+    {
+        PrepareKeyedHca(directory, bank, entry, keyFile, dataRoot, bankPath, input =>
+        {
+            File.Delete(wavPath);
+            return CriAudioTools.Execute(decoder, ["-i", "-o", wavPath, input], -1);
+        });
+    }
+
+    internal static string PrepareKeyedHca(string directory, Afs2Bank bank, Afs2Entry entry,
+        byte[]? keyFile, string dataRoot, string bankPath, Func<string, string> tryDecode, CancellationToken token = default)
+    {
+        string input = Path.Combine(directory, "entry.awb");
+        string keyPath = Path.Combine(directory, ".hcakey");
+        var previewBank = bank with { Entries = [entry], OffsetWidth = 4 };
+
+        bool DecoderFoundKey()
+        {
+            token.ThrowIfCancellationRequested();
+            return !tryDecode(input).Contains("decryption key not found", StringComparison.OrdinalIgnoreCase);
+        }
+
+        bool TryEffectiveKey(ulong key)
+        {
+            // The effective key already accounts for the original AWB subkey.
+            CriFiles.Write(input, (previewBank with { Subkey = 0 }).Write());
+            File.WriteAllText(keyPath, key.ToString(CultureInfo.InvariantCulture));
+            return DecoderFoundKey();
+        }
+
+        var cache = keyFile is null ? new HcaKeyCache(dataRoot, entry.Data, bankPath, bank.Subkey) : null;
+        if (cache?.Read() is { } cached && HcaKeyRecovery.ValidateCachedKey(entry.Data, cached, token))
+        {
+            if (TryEffectiveKey(cached))
+            {
+                cache.RememberBaseKey(cached);
+                return input;
+            }
+            File.Delete(keyPath);
+        }
+
+        // Preserve the AWB's subkey when using a base key from the decoder or a sidecar.
+        CriFiles.Write(input, previewBank.Write());
+        if (keyFile is not null)
+            File.WriteAllBytes(keyPath, keyFile);
+        if (DecoderFoundKey())
+            return input;
+
+        if (cache is null)
+            throw new HcaKeyUnavailableException();
+
+        if (HcaKeyRecovery.FindSharedKey(entry.Data, cache.Candidates(), token) is { } shared && TryEffectiveKey(shared))
+        {
+            cache.Write(shared);
+            return input;
+        }
+
+        if (HcaKeyRecovery.TryRecover(entry.Data, token) is not { } recovered || !TryEffectiveKey(recovered))
+            throw new HcaKeyUnavailableException();
+
+        cache.Write(recovered);
+        cache.RememberBaseKey(recovered);
+        return input;
     }
 
     private static string ReplaceWav(CriArguments args, CriAudioTools tools)
@@ -434,6 +535,15 @@ internal static class CriAudioCommands
     private static string PrepareParent(string path) => Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!).FullName;
     private static int Number(CriArguments args, string name) => CriArguments.ParseInteger(args.Require(name));
     private static object ToolInfo((string Path, string Source) value) => new { path = value.Path, source = value.Source };
+
+    private static (Afs2Bank Bank, int Index, Afs2Entry Entry) ReadPreviewEntry(string path, int? id, int? index)
+    {
+        using var file = new Afs2File(path);
+        for (int i = 0; i < file.Entries.Length; i++)
+            if (id.HasValue && file.Entries[i].Id == unchecked((uint)id.Value) || index == i)
+                return (file.Header, i, file.ReadEntry(i));
+        throw new InvalidDataException($"No AWB entry found for id={id} index={index}.");
+    }
 
     private static (int Index, Afs2Entry Entry) Select(Afs2Bank bank, int? id, int? index)
     {

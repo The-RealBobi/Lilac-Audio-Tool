@@ -28,8 +28,16 @@ public static class CriCommands
     private static object Inspect(CriArguments args)
     {
         string path = args.Position(0);
-        var data = CriFiles.Read(path);
         var output = args.Get("output");
+        if (args.Has("entry-list"))
+        {
+            var list = ListEntries(path, args);
+            if (output is not null)
+                CriFiles.WriteJson(Path.Combine(output, Path.GetFileName(path) + ".metadata.json"), list);
+            return list;
+        }
+
+        var data = CriFiles.Read(path);
         Dictionary<string, object?> metadata;
         if (data.AsSpan().StartsWith("AFS2"u8))
         {
@@ -52,6 +60,21 @@ public static class CriCommands
         if (output is not null)
             CriFiles.WriteJson(Path.Combine(output, Path.GetFileName(path) + ".metadata.json"), metadata);
         return metadata;
+    }
+
+    private static Dictionary<string, object?> ListEntries(string path, CriArguments args)
+    {
+        using var file = new Afs2File(path);
+        var acb = args.Get("acb") is { } companion ? CriFiles.Read(companion) : null;
+        var names = acb is null ? null : CriAcbCommands.CueNames(acb);
+        var durations = acb is not null && args.Has("include-duration") ? CriAcbCommands.Durations(acb) : null;
+        var entries = new Dictionary<string, object?>[file.Entries.Length];
+        for (int index = 0; index < entries.Length; index++)
+        {
+            var range = file.Entries[index];
+            entries[index] = EntryMetadata(index, range.Id, range.Offset, range.Length, file.ReadExtension(index), names, durations);
+        }
+        return BankMetadata(file.Header, entries);
     }
 
     private static object Unpack(CriArguments args)
@@ -130,24 +153,45 @@ public static class CriCommands
 
     internal static Dictionary<string, object?> Metadata(Afs2Bank bank, Dictionary<uint, List<string>>? names, Dictionary<uint, double>? durations = null)
     {
-        var entries = bank.Entries.Select((entry, index) =>
+        var entries = new Dictionary<string, object?>[bank.Entries.Count];
+        void ReadEntry(int index)
         {
-            var item = new Dictionary<string, object?>
-            {
-                ["index"] = index, ["id"] = entry.Id, ["offset"] = entry.Offset,
-                ["size"] = entry.Data.Length, ["extension"] = entry.Extension, ["sha1"] = Sha1(entry.Data)
-            };
-            if (names is not null)
-            {
-                var cues = names.GetValueOrDefault(entry.Id) ?? [];
-                item["name"] = cues.FirstOrDefault() ?? "";
-                item["cue_names"] = cues;
-                item["cue_count"] = cues.Count;
-            }
-            if (durations?.TryGetValue(entry.Id, out var duration) == true)
-                item["duration"] = duration;
-            return item;
-        }).ToArray();
+            Afs2Entry entry = bank.Entries[index];
+            entries[index] = EntryMetadata(index, entry.Id, entry.Offset, entry.Data.Length, entry.Extension,
+                names, durations, Sha1(entry.Data));
+        }
+
+        int workers = Math.Min(4, Environment.ProcessorCount);
+        if (workers > 1 && entries.Length >= 4 && bank.Entries.Sum(entry => (long)entry.Data.Length) >= 64 * 1024 * 1024)
+            Parallel.For(0, entries.Length, new ParallelOptions { MaxDegreeOfParallelism = workers }, ReadEntry);
+        else
+            for (int index = 0; index < entries.Length; index++)
+                ReadEntry(index);
+        return BankMetadata(bank, entries);
+    }
+
+    private static Dictionary<string, object?> EntryMetadata(int index, uint id, int offset, int size, string extension,
+        Dictionary<uint, List<string>>? names, Dictionary<uint, double>? durations, string? sha1 = null)
+    {
+        var item = new Dictionary<string, object?>
+        {
+            ["index"] = index, ["id"] = id, ["offset"] = offset, ["size"] = size, ["extension"] = extension
+        };
+        if (sha1 is not null)
+            item["sha1"] = sha1;
+        if (names is not null)
+        {
+            var cues = names.GetValueOrDefault(id) ?? [];
+            item["name"] = cues.FirstOrDefault() ?? "";
+            item["cue_names"] = cues;
+        }
+        if (durations?.TryGetValue(id, out var duration) == true)
+            item["duration"] = duration;
+        return item;
+    }
+
+    private static Dictionary<string, object?> BankMetadata(Afs2Bank bank, Dictionary<string, object?>[] entries)
+    {
         return new()
         {
             ["type"] = "awb", ["file_count"] = entries.Length, ["version"] = bank.Version,

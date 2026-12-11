@@ -4,41 +4,59 @@ namespace Level5.AudioTool.Core.Cri;
 
 public sealed record Afs2Entry(uint Id, byte[] Data, int Offset = 0)
 {
-    public string Extension => Data.AsSpan().StartsWith("HCA\0"u8)
-        || Data.AsSpan().StartsWith(new byte[] { 0xC8, 0xC3, 0xC1, 0 }) ? ".hca"
-        : Data.AsSpan().StartsWith("RIFF"u8) ? ".wav"
-        : Data.Length > 0 && Data[0] == 0x80 ? ".adx" : ".bin";
+    public string Extension => GetExtension(Data);
+
+    internal static string GetExtension(ReadOnlySpan<byte> data) =>
+        data.StartsWith("HCA\0"u8) || (data.Length >= 4 && BinaryPrimitives.ReadUInt32BigEndian(data) == 0xC8C3C100) ? ".hca" :
+        data.StartsWith("RIFF"u8) ? ".wav" : !data.IsEmpty && data[0] == 0x80 ? ".adx" : ".bin";
 }
 
 public sealed record Afs2Bank(byte Version, byte Reserved, int OffsetWidth, int IdWidth, ushort Alignment, ushort Subkey, List<Afs2Entry> Entries)
 {
     public static Afs2Bank Read(byte[] source)
     {
-        var bytes = source.AsSpan();
+        var header = ReadDirectory(source, source.Length, out RangeEntry[] ranges);
+        var entries = new List<Afs2Entry>(ranges.Length);
+        foreach (var range in ranges)
+            entries.Add(new Afs2Entry(range.Id, source.AsSpan(range.Offset, range.Length).ToArray(), range.Offset));
+        return header with { Entries = entries };
+    }
+
+    internal static int DirectorySize(ReadOnlySpan<byte> bytes)
+    {
         if (bytes.Length < 16 || !bytes[..4].SequenceEqual("AFS2"u8))
             throw new InvalidDataException("Invalid AFS2 signature.");
         int offsetWidth = bytes[5], idWidth = bytes[6];
         if (offsetWidth is not (2 or 4 or 8) || idWidth is not (2 or 4))
             throw new InvalidDataException("Unsupported AFS2 table width.");
         int count = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes[8..]));
-        ushort alignment = BinaryPrimitives.ReadUInt16LittleEndian(bytes[12..]);
-        ushort subkey = BinaryPrimitives.ReadUInt16LittleEndian(bytes[14..]);
-        int offsetTable = checked(16 + count * idWidth);
-        int headerSize = checked(offsetTable + (count + 1) * offsetWidth);
+        return checked(16 + count * idWidth + (count + 1) * offsetWidth);
+    }
+
+    internal static Afs2Bank ReadDirectory(ReadOnlySpan<byte> bytes, long length, out RangeEntry[] entries)
+    {
+        int headerSize = DirectorySize(bytes);
         if (headerSize > bytes.Length)
             throw new InvalidDataException("Truncated AFS2 tables.");
-        var entries = new List<Afs2Entry>(count);
+        int offsetWidth = bytes[5], idWidth = bytes[6];
+        int count = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes[8..]);
+        ushort alignment = BinaryPrimitives.ReadUInt16LittleEndian(bytes[12..]);
+        ushort subkey = BinaryPrimitives.ReadUInt16LittleEndian(bytes[14..]);
+        int offsetTable = 16 + count * idWidth;
+        entries = new RangeEntry[count];
         for (int i = 0; i < count; i++)
         {
             uint id = checked((uint)ReadWord(bytes[(16 + i * idWidth)..], idWidth));
             int start = Align(checked((int)ReadWord(bytes[(offsetTable + i * offsetWidth)..], offsetWidth)), alignment);
             int end = checked((int)ReadWord(bytes[(offsetTable + (i + 1) * offsetWidth)..], offsetWidth));
-            if (start < headerSize || start > end || end > bytes.Length)
+            if (start < headerSize || start > end || end > length)
                 throw new InvalidDataException("AFS2 entry is outside the data region.");
-            entries.Add(new Afs2Entry(id, bytes[start..end].ToArray(), start));
+            entries[i] = new RangeEntry(id, start, end - start);
         }
-        return new Afs2Bank(bytes[4], bytes[7], offsetWidth, idWidth, alignment, subkey, entries);
+        return new Afs2Bank(bytes[4], bytes[7], offsetWidth, idWidth, alignment, subkey, []);
     }
+
+    internal readonly record struct RangeEntry(uint Id, int Offset, int Length);
 
     public byte[] Write()
     {

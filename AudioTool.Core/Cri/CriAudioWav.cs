@@ -78,28 +78,41 @@ internal sealed class CriAudioWav
 
     public Dictionary<string, object?> Info(string path)
     {
-        var peaks = new List<double>();
-        var framesPerBucket = Math.Max(1, FrameCount / 512);
-        double maxValue = SampleWidth == 1 ? 128d : (1L << (SampleWidth * 8 - 1)) - 1;
-        for (var frame = 0; frame < FrameCount && peaks.Count < 512; frame += framesPerBucket)
+        int totalFrames = FrameCount;
+        int framesPerBucket = Math.Max(1, totalFrames / 512);
+        int bucketCount = totalFrames == 0 ? 0 : Math.Min(512, 1 + (totalFrames - 1) / framesPerBucket);
+        var peaks = new double[bucketCount];
+        int frameSize = FrameSize;
+        int sampleWidth = SampleWidth;
+        double maxValue = sampleWidth == 1 ? 128d : (1L << (sampleWidth * 8 - 1)) - 1;
+
+        void ReadPeak(int bucket)
         {
-            var frames = Math.Min(framesPerBucket, FrameCount - frame);
-            var data = bytes.AsSpan(sampleOffset + frame * FrameSize, frames * FrameSize);
+            int frame = bucket * framesPerBucket;
+            int frames = Math.Min(framesPerBucket, totalFrames - frame);
+            ReadOnlySpan<byte> data = bytes.AsSpan(sampleOffset + frame * frameSize, frames * frameSize);
             long peak = 0;
-            for (int offset = 0; offset < data.Length; offset += SampleWidth)
+            for (int offset = 0; offset < data.Length; offset += sampleWidth)
             {
                 var sample = data[offset..];
-                int value = SampleWidth switch
+                int value = sampleWidth switch
                 {
                     1 => sample[0] - 128,
                     2 => BinaryPrimitives.ReadInt16LittleEndian(sample),
-                    3 => (sample[0] << 8 | sample[1] << 16 | sample[2] << 24) >> 8,
+                    3 => (sample[0] | sample[1] << 8 | sample[2] << 16) << 8 >> 8,
                     _ => BinaryPrimitives.ReadInt32LittleEndian(sample),
                 };
                 peak = Math.Max(peak, Math.Abs((long)value));
             }
-            peaks.Add(Math.Min(1d, peak / maxValue));
+            peaks[bucket] = Math.Min(1d, peak / maxValue);
         }
+
+        int workers = Math.Min(4, Environment.ProcessorCount);
+        if (workers > 1 && sampleLength >= 16 * 1024 * 1024)
+            Parallel.For(0, bucketCount, new ParallelOptions { MaxDegreeOfParallelism = workers }, ReadPeak);
+        else
+            for (int index = 0; index < bucketCount; index++)
+                ReadPeak(index);
         return new()
         {
             ["path"] = path, ["sample_count"] = FrameCount, ["sample_rate"] = SampleRate,
