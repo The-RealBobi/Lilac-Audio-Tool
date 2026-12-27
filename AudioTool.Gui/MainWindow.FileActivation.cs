@@ -20,6 +20,15 @@ public sealed partial class MainWindow
         return bankActivation;
     }
 
+    internal void ActivateFromFileManager()
+    {
+        if (isBankActivationClosed)
+            return;
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+    }
+
     private async Task LoadAssociatedBankAsync(Task previous, string path)
     {
         await previous;
@@ -32,7 +41,7 @@ public sealed partial class MainWindow
         {
             if (!FileAssociations.IsBankPath(path) || !File.Exists(path))
                 return;
-            Activate();
+            ActivateFromFileManager();
             await LoadBankPairAsync(Path.GetFullPath(path));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)

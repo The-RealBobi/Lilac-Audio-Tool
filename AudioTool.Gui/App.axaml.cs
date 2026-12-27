@@ -1,15 +1,19 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 
 namespace Level5.AudioTool.Gui;
 
 public sealed partial class App : Application
 {
+    internal BankActivationRelay? ActivationRelay { get; init; }
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -22,8 +26,18 @@ public sealed partial class App : Application
             string? startupBank = desktop.Args?.FirstOrDefault(FileAssociations.IsBankPath);
             var window = new MainWindow(restorePreviousBank: startupBank is null);
             desktop.MainWindow = window;
-            if (startupBank is not null)
-                window.Opened += async (_, _) => await window.OpenAssociatedBankAsync(startupBank);
+            window.Opened += async (_, _) =>
+            {
+                var startup = startupBank is null ? Task.CompletedTask : window.OpenAssociatedBankAsync(startupBank);
+                ActivationRelay?.Listen(path => Dispatcher.UIThread.Post(async () =>
+                {
+                    if (path is null)
+                        window.ActivateFromFileManager();
+                    else
+                        await window.OpenAssociatedBankAsync(path);
+                }));
+                await startup;
+            };
 
             if (this.TryGetFeature<IActivatableLifetime>() is { } activation)
             {
